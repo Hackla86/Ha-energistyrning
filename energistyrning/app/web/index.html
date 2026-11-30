@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="sv">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Energistyrning</title>
+  <link rel="stylesheet" href="static/style.css?v={{VERSION}}">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon">
+        <svg viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/></svg>
+      </div>
+      <div>
+        <div class="brand-name">Energistyrning</div>
+        <div class="brand-sub">Batteri · Elpris · Effekt</div>
+      </div>
+    </div>
+    <nav class="tabs" id="tabs">
+      <button data-tab="overview" class="active">Översikt</button>
+      <button data-tab="strategy">Strategi</button>
+      <button data-tab="entities">Enheter</button>
+      <button data-tab="log">Logg</button>
+    </nav>
+    <div class="master">
+      <span class="badge sim" id="simBadge" hidden>Simulering</span>
+      <label class="switch big" title="Aktivera/inaktivera systemet">
+        <input type="checkbox" id="masterToggle">
+        <span class="slider"></span>
+      </label>
+      <span class="master-label" id="masterLabel">Av</span>
+    </div>
+  </header>
+
+  <main>
+    <div id="alerts"></div>
+
+    <section class="tab-page active" id="page-overview">
+      <div class="grid hero-grid">
+        <div class="card hero" id="heroCard"></div>
+        <div class="card flow-card">
+          <div class="card-head"><h2>Energiflöde</h2><span class="muted small" id="flowTime"></span></div>
+          <div id="powerflow"></div>
+        </div>
+      </div>
+      <div class="grid kpi-grid">
+        <div class="card kpi" id="socCard"></div>
+        <div class="card kpi" id="priceCard"></div>
+        <div class="card kpi" id="peakCard"></div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h2>Elpris & plan</h2>
+          <div class="legend" id="legend"></div>
+        </div>
+        <div id="chart" class="chart"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Senaste händelser</h2><button class="link" data-goto="log">Visa alla</button></div>
+        <div id="logShort"></div>
+      </div>
+    </section>
+
+    <section class="tab-page" id="page-strategy">
+      <div class="page-intro">
+        <h1>Strategi</h1>
+        <p>Hur batteriet ska användas utifrån elpris, effekttariff och solprognos. Ändringar börjar gälla direkt när du sparar.</p>
+      </div>
+      <div class="settings-grid" id="settings-strategy"></div>
+    </section>
+
+    <section class="tab-page" id="page-entities">
+      <div class="page-intro row">
+        <div>
+          <h1>Enheter</h1>
+          <p>Koppla systemet till sensorer, scener och reglage i din Home Assistant.</p>
+        </div>
+        <button class="btn ghost" id="suggestBtn">
+          <svg viewBox="0 0 24 24"><path d="M12 2l2.4 6.9H22l-6 4.6 2.3 7L12 16.2 5.7 20.5 8 13.5 2 8.9h7.6z"/></svg>
+          Hitta Sungrow-/Nordpool-sensorer
+        </button>
+      </div>
+      <div class="settings-grid" id="settings-entities"></div>
+    </section>
+
+    <section class="tab-page" id="page-log">
+      <div class="page-intro"><h1>Logg</h1><p>Alla beslut och händelser, senaste först.</p></div>
+      <div class="card"><div id="logFull"></div></div>
+    </section>
+  </main>
+
+  <div class="savebar" id="savebar">
+    <span id="saveMsg">Du har osparade ändringar</span>
+    <div>
+      <button class="btn ghost" id="revertBtn">Ångra</button>
+      <button class="btn primary" id="saveBtn">Spara</button>
+    </div>
+  </div>
+  <div class="toast" id="toast"></div>
+  <div class="tooltip" id="tooltip"></div>
+
+  <script src="static/app.js?v={{VERSION}}"></script>
+</body>
+</html>

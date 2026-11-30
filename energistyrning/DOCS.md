@@ -1,0 +1,70 @@
+# Energistyrning
+
+Styr hembatteriet automatiskt utifrån **elpris**, **effekttariff** och **solprognos**.
+Systemet fungerar med alla växelriktare som kan styras via scener eller skript i Home Assistant.
+Det är byggt och testat med tanke på Sungrow och mkaiser-integrationen.
+
+## Kom igång
+
+1. Öppna **Energistyrning** i sidomenyn (eller *Öppna webbgränssnitt* på tilläggssidan).
+2. Gå till **Enheter** och klicka **Hitta Sungrow-/Nordpool-sensorer**. Kontrollera förslagen och komplettera:
+   - **SOC**: batteriets laddnivå i %
+   - **Nät**: import (+ export om du har separata sensorer, som i mkaiser)
+   - **Batteri**: urladdning (+ laddning om de är separata)
+   - **Elpris**: Nordpool-sensorn (HACS) eller den officiella Nord Pool-integrationen
+   - **Scener** för *Ladda från nät*, *Självförbrukning* och gärna *Håll batteri*
+   - **Solprognos**: välj källa (Solcast, Forecast.Solar eller egna sensorer). För Solcast kan du välja
+     scenario: P50 (mest sannolikt), P10 (försiktigt) eller P90 (optimistiskt)
+   - **Reglage för laddeffekt**, t.ex. `input_number.set_sg_forced_charge_discharge_power`
+3. Gå till **Strategi** och ställ in effektgränser, laddeffekt dag/natt och batteriets kapacitet.
+4. Slå på systemet med reglaget uppe till höger. Det startar i **simuleringsläge**: allt räknas ut och visas,
+   men inga scener aktiveras. Kontrollera under ett dygn att besluten ser rätt ut.
+   Stäng sedan av simuleringsläget under *Strategi → Allmänt*.
+
+## Så fattas besluten (i prioritetsordning)
+
+1. **Manuellt läge.** Du väljer Ladda, Självförbrukning, Håll eller Urladda en viss tid direkt i översikten.
+2. **Effekttopp.** Om husets effekt (eller prognosen för timmen/kvarten) går över gränsen aktiveras
+   självförbrukning direkt, så länge batteriet är över *lägsta nivå*.
+3. **Prisplan:**
+   - Sammanhängande perioder med pris över gränsen räknas som **dyra**. Då används batteriet.
+   - Före varje dyr period väljs de **billigaste perioderna** för nätladdning. Det sker bara om
+     `laddpris / verkningsgrad + minsta prisskillnad` är lägre än snittpriset under den dyra perioden.
+   - Mellan perioderna **hålls batteriet** om energin behövs senare. Har batteriet mer än som behövs,
+     eller laddas det billigare senare, används det direkt.
+   - Under **effektreserven** används batteriet bara för att kapa toppar.
+   - Vid **solöverskott** väljs alltid självförbrukning, så att solen laddar batteriet.
+
+Nätladdningen begränsas automatiskt: `laddeffekt ≤ effektgräns − husets förbrukning − marginal`.
+Laddningen kan alltså aldrig själv skapa en ny effekttopp. Om nätsensorn saknas blockeras nätladdning helt.
+
+## Scener med mkaiser (exempel)
+
+```yaml
+# Ladda från nät
+scene:
+  - name: Batteri – ladda från nät
+    entities:
+      input_select.set_sg_ems_mode: "Forced mode"
+      input_select.set_sg_battery_forced_charge_discharge_cmd: "Forced charge"
+  - name: Batteri – självförbrukning
+    entities:
+      input_select.set_sg_ems_mode: "Self-consumption mode (default)"
+      input_select.set_sg_battery_forced_charge_discharge_cmd: "Stop (default)"
+  - name: Batteri – vila
+    entities:
+      input_select.set_sg_ems_mode: "Forced mode"
+      input_select.set_sg_battery_forced_charge_discharge_cmd: "Stop (default)"
+```
+
+Kontrollera de exakta namnen och alternativen i *din* mkaiser-version (Utvecklarverktyg → Tillstånd).
+
+## Status i Home Assistant
+
+Tillägget publicerar `sensor.energistyrning_lage` med aktuellt läge och orsak (attribut `reason`).
+Den kan visas på en dashboard eller användas i automationer.
+Väljer du en `input_boolean` som på/av-brytare kan systemet även slås av och på från HA.
+
+## Data
+
+Inställningar och logg sparas i tilläggets `/data`-mapp och följer med i säkerhetskopior.

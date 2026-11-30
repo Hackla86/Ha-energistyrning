@@ -1,0 +1,348 @@
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from app import strategy as st
+from app.prices import parse_nordpool_official, parse_price_attributes
+from app.settings import DEFAULTS, validate
+
+TZ = ZoneInfo("Europe/Stockholm")
+
+
+def S(**kw):
+    s = dict(DEFAULTS)
+    s.update(kw)
+    return s
+
+
+def day_slots(prices, day=datetime(2026, 1, 15, tzinfo=TZ)):
+    """Timpriser för en dag (lista med 24 värden)."""
+    out = []
+    for h, p in enumerate(prices):
+        start = (day + timedelta(hours=h)).astimezone(timezone.utc)
+        out.append(st.Slot(start, start + timedelta(hours=1), p))
+    return out
+
+
+def at(h, m=0, day=15):
+    return datetime(2026, 1, day, h, m, tzinfo=TZ).astimezone(timezone.utc)
+
+
+# Billig natt, dyr morgon 7-9 och kväll 17-20
+WINTER = [0.30, 0.25, 0.20, 0.20, 0.25, 0.40, 0.80, 2.00, 2.20, 1.90, 1.00, 0.90,
+          0.85, 0.80, 0.90, 1.10, 1.50, 2.50, 2.80, 2.60, 1.20, 0.80, 0.60, 0.50]
+
+
+# ------------------------------------------------------------------ plan
+
+def test_classify_relative():
+    slots = day_slots(WINTER)
+    st.classify(slots, S(expensive_pct=20), TZ)
+    avg = sum(WINTER) / 24
+    for sl in slots:
+        assert (sl.level == "expensive") == (sl.price >= avg * 1.2)
+
+
+def test_plan_charges_cheapest_before_morning_peak():
+    s = S(battery_capacity_kwh=10, target_soc=100, charge_power_night_w=5000, peak_enabled=False)
+    plan = st.build_plan(day_slots(WINTER), at(0, 30), soc=20, target=100, s=s, tz=TZ)
+    charge_hours = [i for i, x in enumerate(plan.slots) if x.action == st.CHARGE]
+    # Behov 8 kWh, 5 kW * ~0.95 => två billigaste timmar före kl 7 (02 och 03)
+    assert 2 in charge_hours and 3 in charge_hours
+    assert all(h < 7 for h in charge_hours if h < 10)
+    assert plan.blocks[0].start == 7
+    assert plan.blocks[0].filled
+
+
+def test_plan_respects_spread():
+    flat = [1.0] * 24
+    flat[18] = 1.25  # Bara lite dyrare – inte värt med 90 % verkningsgrad + 0.3 marginal
+    s = S(expensive_pct=20, min_spread=0.3, peak_enabled=False)
+    plan = st.build_plan(day_slots(flat), at(1), soc=20, target=100, s=s, tz=TZ)
+    assert plan.blocks, "kl 18 ska räknas som dyr"
+    assert not any(x.action == st.CHARGE for x in plan.slots)
+
+
+def test_no_grid_charge_when_disabled():
+    s = S(grid_charge_enabled=False)
+    plan = st.build_plan(day_slots(WINTER), at(1), soc=20, target=100, s=s, tz=TZ)
+    assert not any(x.action == st.CHARGE for x in plan.slots)
+
+
+def test_planned_charge_power_respects_peak_limit():
+    # Gräns 2000 W, husets uppskattning 1500 + marginal 300 => bara 200 W kvar < min 500 => ingen laddning
+    s = S(peak_enabled=True, peak_limit_night_w=2000, peak_limit_day_w=2000, est_load_w=1500)
+    plan = st.build_plan(day_slots(WINTER), at(1), soc=20, target=100, s=s, tz=TZ)
+    assert not any(x.action == st.CHARGE for x in plan.slots)
+
+
+def test_hold_before_expensive():
+    s = S(hold_for_expensive=True, peak_enabled=False)
+    plan = st.build_plan(day_slots(WINTER), at(11), soc=100, target=100, s=s, tz=TZ)
+    assert plan.slots[11].action == st.HOLD
+    assert plan.slots[18].action == st.SELF
+    assert plan.slots[22].action == st.SELF  # efter sista dyra perioden
+
+
+def test_no_price_data():
+    plan = st.build_plan([], at(1), soc=50, target=100, s=S(), tz=TZ)
+    assert plan.cur is None
+    d = st.decide(at(1), plan, st.Live(soc=50, grid_w=500, battery_w=0), S(peak_enabled=False), TZ, False)
+    assert d.mode == st.SELF
+
+
+# ------------------------------------------------------------------ beslut
+
+def live(soc=50, grid=1000, batt=0, pv=0, load=None):
+    return st.Live(soc=soc, grid_w=grid, battery_w=batt, pv_w=pv, load_w=load)
+
+
+def test_decide_charge_in_cheap_slot():
+    s = S(peak_enabled=False, charge_power_night_w=4000)
+    plan = st.build_plan(day_slots(WINTER), at(2, 10), soc=20, target=100, s=s, tz=TZ)
+    d = st.decide(at(2, 10), plan, live(soc=20, grid=800), s, TZ, False)
+    assert d.mode == st.CHARGE and d.charge_w == 4000
+
+
+def test_charge_power_limited_by_peak():
+    s = S(peak_enabled=True, peak_limit_night_w=6000, charge_power_night_w=5000, charge_margin_w=300, est_load_w=500)
+    plan = st.build_plan(day_slots(WINTER), at(2, 10), soc=20, target=100, s=s, tz=TZ)
+    assert plan.current.action == st.CHARGE
+    # Huset drar 2500 W (net): 6000-2500-300 = 3200 W
+    d = st.decide(at(2, 10), plan, live(soc=20, grid=2500, batt=0), s, TZ, False)
+    assert d.mode == st.CHARGE and d.charge_w == 3200
+    # Medan batteriet laddar 3200 W visar nätet 5700 – net är fortfarande 2500
+    d = st.decide(at(2, 10), plan, live(soc=20, grid=5700, batt=-3200), s, TZ, False)
+    assert d.charge_w == 3200
+
+
+def test_charge_paused_when_house_near_limit():
+    s = S(peak_enabled=True, peak_limit_night_w=6000, est_load_w=500)
+    plan = st.build_plan(day_slots(WINTER), at(2, 10), soc=20, target=100, s=s, tz=TZ)
+    d = st.decide(at(2, 10), plan, live(soc=20, grid=5500), s, TZ, False)
+    assert d.mode == st.HOLD and d.urgent
+
+
+def test_charge_blocked_without_grid_sensor():
+    s = S(peak_enabled=True, peak_limit_night_w=8000, est_load_w=500)
+    plan = st.build_plan(day_slots(WINTER), at(2, 10), soc=20, target=100, s=s, tz=TZ)
+    d = st.decide(at(2, 10), plan, st.Live(soc=20), s, TZ, False)
+    assert d.mode != st.CHARGE
+
+
+def test_stop_charging_at_target():
+    s = S(peak_enabled=False)
+    plan = st.build_plan(day_slots(WINTER), at(2, 10), soc=20, target=100, s=s, tz=TZ)
+    plan.target_soc = 80
+    d = st.decide(at(2, 10), plan, live(soc=80), s, TZ, False)
+    assert d.mode != st.CHARGE
+
+
+def test_expensive_uses_battery_but_respects_reserve():
+    s = S(peak_enabled=False, reserve_soc=25)
+    plan = st.build_plan(day_slots(WINTER), at(18, 5), soc=60, target=100, s=s, tz=TZ)
+    assert st.decide(at(18, 5), plan, live(soc=60), s, TZ, False).mode == st.SELF
+    assert st.decide(at(18, 5), plan, live(soc=25), s, TZ, False).mode == st.HOLD
+
+
+def test_peak_overrides_hold_and_charge():
+    s = S(peak_enabled=True, peak_limit_night_w=6000, peak_limit_day_w=5000, min_soc=10)
+    plan = st.build_plan(day_slots(WINTER), at(11), soc=80, target=100, s=s, tz=TZ)
+    d = st.decide(at(11), plan, live(soc=80, grid=7000), s, TZ, peak_active=True)
+    assert d.mode == st.SELF and d.peak and d.urgent
+    # Under lägsta nivå – ingen kapning
+    d = st.decide(at(11), plan, live(soc=10, grid=7000), s, TZ, peak_active=True)
+    assert not d.peak
+
+
+def test_peak_discharge_power_covers_house():
+    s = S(peak_enabled=True, peak_action="discharge", max_discharge_w=5000)
+    plan = st.build_plan(day_slots(WINTER), at(11), soc=80, target=100, s=s, tz=TZ)
+    d = st.decide(at(11), plan, live(soc=80, grid=6500), s, TZ, True)
+    assert d.mode == st.DISCHARGE and d.discharge_w == 5000
+    d = st.decide(at(11), plan, live(soc=80, grid=3500), s, TZ, True)
+    assert d.discharge_w == 3500
+
+
+def test_override_wins():
+    s = S(peak_enabled=False)
+    plan = st.build_plan(day_slots(WINTER), at(18), soc=60, target=100, s=s, tz=TZ)
+    d = st.decide(at(18), plan, live(soc=60), s, TZ, False, override=st.HOLD)
+    assert d.mode == st.HOLD and d.urgent
+
+
+def test_fallback_when_scene_missing():
+    s = S(peak_enabled=False, hold_for_expensive=True)
+    avail = {st.SELF, st.CHARGE}
+    plan = st.build_plan(day_slots(WINTER), at(11), soc=100, target=100, s=s, tz=TZ)
+    d = st.decide(at(11), plan, live(soc=100), s, TZ, False, available=avail)
+    assert d.mode == st.SELF
+    d = st.decide(at(11), plan, live(soc=10), s, TZ, False, available={st.SELF})
+    assert d.mode == st.SELF
+
+
+def test_idle_uses_surplus_energy():
+    # 10 kWh batteri på 100 %, nästa dyra period 17-20 (3 h * 1.5 kW = 4.5 kWh) – överskott finns
+    s = S(peak_enabled=False, battery_capacity_kwh=10, reserve_soc=25, est_load_w=1500)
+    plan = st.build_plan(day_slots(WINTER), at(11), soc=100, target=100, s=s, tz=TZ)
+    assert st.decide(at(11), plan, live(soc=100), s, TZ, False).mode == st.SELF
+    # 60 %: användbart 3.5 kWh < behov 4.5 – håll
+    assert st.decide(at(11), plan, live(soc=60), s, TZ, False).mode == st.HOLD
+
+
+def test_pv_surplus_never_holds():
+    s = S(peak_enabled=False, grid_charge_enabled=False)
+    plan = st.build_plan(day_slots(WINTER), at(11), soc=60, target=100, s=s, tz=TZ)
+    assert st.decide(at(11), plan, live(soc=60), s, TZ, False).mode == st.HOLD
+    d = st.decide(at(11), plan, live(soc=60, pv=3000, load=800), s, TZ, False)
+    assert d.mode == st.SELF
+
+
+def test_large_pv_surplus_replaces_grid_charge():
+    s = S(peak_enabled=False, charge_power_day_w=2000)
+    plan = st.build_plan(day_slots(WINTER), at(11), soc=40, target=100, s=s, tz=TZ)
+    assert plan.current.action == st.CHARGE
+    assert st.decide(at(11), plan, live(soc=40, pv=3500, load=800), s, TZ, False).mode == st.SELF
+    assert st.decide(at(11), plan, live(soc=40, pv=1500, load=800), s, TZ, False).mode == st.CHARGE
+
+
+def test_soc_missing_returns_none():
+    plan = st.build_plan(day_slots(WINTER), at(11), soc=None, target=100, s=S(), tz=TZ)
+    assert st.decide(at(11), plan, st.Live(), S(), TZ, False) is None
+
+
+def test_solar_target():
+    s = S(solar_enabled=True, solar_threshold_kwh=10, solar_target_soc=40, target_soc=100)
+    local = datetime(2026, 5, 1, 22, tzinfo=TZ)
+    assert st.effective_target(s, local, None, 25)[0] == 40
+    assert st.effective_target(s, local, None, 5)[0] == 100
+    morning = datetime(2026, 5, 1, 3, tzinfo=TZ)
+    assert st.effective_target(s, morning, 30, 0)[0] == 40
+
+
+def test_day_night_window():
+    s = S(day_start="06:00", day_end="22:00", weekend_as_night=True)
+    assert st.is_day(datetime(2026, 1, 15, 12, tzinfo=TZ), s)          # torsdag
+    assert not st.is_day(datetime(2026, 1, 15, 23, tzinfo=TZ), s)
+    assert not st.is_day(datetime(2026, 1, 17, 12, tzinfo=TZ), s)      # lördag
+    s2 = S(day_start="22:00", day_end="06:00")
+    assert st.is_day(datetime(2026, 1, 15, 23, tzinfo=TZ), s2)
+
+
+# ------------------------------------------------------------------ effekttoppar
+
+def test_peak_shaver_hysteresis():
+    p = st.PeakShaver()
+    t = at(12)
+    assert not p.update(t, 4000, 5000, 500, 60)
+    assert p.update(t, 5200, 5000, 500, 60)
+    assert p.update(t + timedelta(seconds=10), 4700, 5000, 500, 60)   # inom hysteres
+    assert p.update(t + timedelta(seconds=20), 4000, 5000, 500, 60)   # under, men för kort tid
+    assert p.update(t + timedelta(seconds=60), 4000, 5000, 500, 60)
+    assert not p.update(t + timedelta(seconds=81), 4000, 5000, 500, 60)
+    assert not p.update(t, 9000, 0, 500, 60)  # gräns 0 = av
+
+
+def test_peak_tracker_hour_average():
+    tr = st.PeakTracker()
+    t = datetime(2026, 1, 15, 10, 0, tzinfo=TZ)
+    for i in range(0, 3601, 10):
+        tr.add(t + timedelta(seconds=i), 3000, 60)
+    tr.add(t + timedelta(hours=1, seconds=10), 3000, 60)
+    assert abs(tr.days["2026-01-15"] - 3000) < 30
+    # Prognos: halva timmen gått med 2 kW, resten 6 kW => 4 kW
+    tr2 = st.PeakTracker()
+    for i in range(0, 1801, 10):
+        tr2.add(t + timedelta(seconds=i), 2000, 60)
+    proj = tr2.projected_w(t + timedelta(seconds=1800), 60, 6000)
+    assert abs(proj - 4000) < 30
+
+
+# ------------------------------------------------------------------ priser
+
+def test_parse_nordpool_hacs():
+    base = datetime(2026, 1, 15, tzinfo=TZ)
+    raw = [{"start": (base + timedelta(minutes=15 * i)).isoformat(),
+            "end": (base + timedelta(minutes=15 * (i + 1))).isoformat(), "value": i / 100} for i in range(96)]
+    raw_tm = [{"start": (base + timedelta(days=1, hours=i)).isoformat(),
+               "end": (base + timedelta(days=1, hours=i + 1)).isoformat(), "value": None} for i in range(24)]
+    slots = parse_price_attributes({"raw_today": raw, "raw_tomorrow": raw_tm, "tomorrow_valid": False}, at(12), TZ)
+    assert len(slots) == 96
+    assert slots[0].start == base.astimezone(timezone.utc)
+    assert slots[5].price == 0.05
+
+
+def test_parse_number_list_dst():
+    # 2026-03-29 har 23 timmar i Sverige
+    slots = parse_price_attributes({"today": list(range(23))}, datetime(2026, 3, 29, 12, tzinfo=TZ), TZ)
+    assert len(slots) == 23
+    assert all(abs(s.hours - 1) < 1e-9 for s in slots)
+
+
+def test_parse_entsoe():
+    attrs = {"prices_today": [{"time": "2026-01-15 00:00:00+01:00", "price": 0.5},
+                              {"time": "2026-01-15 01:00:00+01:00", "price": 0.6}]}
+    slots = parse_price_attributes(attrs, at(0), TZ)
+    assert len(slots) == 2 and slots[1].hours == 1
+
+
+def test_parse_nordpool_official():
+    resp = {"changed_states": [], "service_response": {"SE3": [
+        {"start": "2026-01-14T23:00:00+00:00", "end": "2026-01-14T23:15:00+00:00", "price": 512.3}]}}
+    slots = parse_nordpool_official(resp)
+    assert len(slots) == 1 and abs(slots[0].price - 0.5123) < 1e-9
+
+
+# ------------------------------------------------------------------ inställningar
+
+def test_validate():
+    v, e = validate({"peak_limit_day_w": "6000", "dry_run": False, "day_start": "07:30"})
+    assert not e and v["peak_limit_day_w"] == 6000 and v["day_start"] == "07:30"
+    _, e = validate({"peak_limit_day_w": "abc"})
+    assert "peak_limit_day_w" in e
+    _, e = validate({"scene_charge": "sensor.foo"})
+    assert "scene_charge" in e
+    _, e = validate({"min_soc": 50, "reserve_soc": 20})
+    assert "reserve_soc" in e
+    _, e = validate({"day_start": "25:00"})
+    assert "day_start" in e
+    v, e = validate({"min_spread": "0,25"})
+    assert not e and v["min_spread"] == 0.25
+
+
+def test_plan_uses_battery_when_cheaper_charge_follows():
+    # Kl 21 (0,80) – billig laddning i natt (0,20) före morgonens topp => använd batteriet nu
+    s = S(peak_enabled=False, hold_for_expensive=True)
+    two_days = day_slots(WINTER) + day_slots(WINTER, datetime(2026, 1, 16, tzinfo=TZ))
+    plan = st.build_plan(two_days, at(21), soc=60, target=100, s=s, tz=TZ)
+    assert plan.slots[21].action == st.SELF
+    assert any(x.action == st.CHARGE for x in plan.slots[24:31])
+    d = st.decide(at(21), plan, live(soc=60), s, TZ, False)
+    assert d.mode == st.SELF and "billigare" in d.reason
+
+
+# ------------------------------------------------------------------ solprognos
+from app.forecast import read_forecast  # noqa: E402
+
+
+def test_solcast_scenarios():
+    state = {"state": "3.6", "attributes": {"unit_of_measurement": "kWh", "estimate": 3.6,
+                                            "estimate10": 1.9, "estimate90": 6.2}}
+    assert read_forecast(state, "solcast", "estimate") == 3.6
+    assert read_forecast(state, "solcast", "estimate10") == 1.9
+    assert read_forecast(state, "solcast", "estimate90") == 6.2
+
+
+def test_solcast_detailed_forecast_fallback():
+    detailed = [{"period_start": f"2026-05-02T{h:02d}:{m:02d}:00+02:00", "pv_estimate": 2.0, "pv_estimate10": 1.0}
+                for h in range(10, 12) for m in (0, 30)]
+    state = {"state": "4", "attributes": {"detailedForecast": detailed}}
+    assert read_forecast(state, "solcast", "estimate10") == 2.0   # 4 perioder * 1 kW * 0,5 h
+    assert read_forecast(state, "solcast", "estimate") == 4.0
+
+
+def test_forecast_plain_and_units():
+    assert read_forecast({"state": "5400", "attributes": {"unit_of_measurement": "Wh"}}, "forecast_solar") == 5.4
+    assert read_forecast({"state": "unavailable", "attributes": {}}, "solcast") is None
+    assert read_forecast(None, "custom") is None

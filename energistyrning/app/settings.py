@@ -1,0 +1,331 @@
+"""Inställningar: schema, standardvärden, validering och lagring.
+
+Hela GUI:t för inställningar byggs automatiskt från SECTIONS nedan.
+Vill du lägga till en ny inställning räcker det att lägga till ett fält här –
+den syns då direkt i webbgränssnittet och valideras automatiskt.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import tempfile
+
+_LOG = logging.getLogger(__name__)
+
+POWER_SENSOR = ["sensor"]
+SCENE_DOMAINS = ["scene", "script"]
+NUMBER_DOMAINS = ["number", "input_number"]
+BOOL_DOMAINS = ["input_boolean"]
+
+
+def _num(key, label, default, mn, mx, step=1, unit="", help=""):
+    return {"key": key, "type": "number", "label": label, "default": default,
+            "min": mn, "max": mx, "step": step, "unit": unit, "help": help}
+
+
+def _bool(key, label, default, help=""):
+    return {"key": key, "type": "bool", "label": label, "default": default, "help": help}
+
+
+def _select(key, label, default, options, help=""):
+    return {"key": key, "type": "select", "label": label, "default": default,
+            "options": [{"value": v, "label": l} for v, l in options], "help": help}
+
+
+def _entity(key, label, domains, help="", required=False):
+    return {"key": key, "type": "entity", "label": label, "default": "",
+            "domains": domains, "help": help, "required": required}
+
+
+def _time(key, label, default, help=""):
+    return {"key": key, "type": "time", "label": label, "default": default, "help": help}
+
+
+def _show(field, **cond):
+    """Visa fältet bara när andra fält har vissa värden."""
+    field["show_if"] = cond
+    return field
+
+
+# Enheten "price" ersätts i GUI:t med elpris-sensorns enhet (t.ex. öre/kWh).
+SECTIONS = [
+    {
+        "id": "strategy", "title": "Elpris", "icon": "price", "group": "strategy",
+        "description": "Hur systemet avgör när el är dyr och när det lönar sig att ladda från nätet.",
+        "fields": [
+            _select("price_mode", "Hur avgörs 'dyrt'?", "relative",
+                    [("relative", "Relativt dagens snittpris"), ("absolute", "Fast prisgräns")]),
+            _show(_num("expensive_pct", "Dyrt när priset är minst", 20, 0, 300, 1, "% över dagens snitt",
+                       "Perioder med pris över denna nivå räknas som dyra – då används batteriet."),
+                  price_mode="relative"),
+            _show(_num("expensive_abs", "Dyrt när priset är minst", 1.5, -100, 1000, 0.01, "price"),
+                  price_mode="absolute"),
+            _num("min_spread", "Minsta prisskillnad för att ladda från nät", 0.3, 0, 1000, 0.01, "price",
+                 "Laddning sker bara om (laddpris / verkningsgrad + denna marginal) är lägre än snittpriset under den dyra perioden."),
+            _bool("hold_for_expensive", "Spara batteriet till dyra perioder", True,
+                  "Under billiga/normala timmar hålls batteriet (används inte) om energin behövs till en kommande dyr period."),
+            _bool("always_charge_enabled", "Ladda alltid vid mycket lågt pris", False),
+            _show(_num("always_charge_below", "…när priset är under", 0.05, -100, 1000, 0.01, "price"),
+                  always_charge_enabled=True),
+            _bool("sell_enabled", "Urladda till nät vid extremt högt pris", False,
+                  "Kräver att en urladdnings-scen är vald."),
+            _show(_num("sell_price", "…när priset är minst", 4.0, -100, 1000, 0.01, "price"), sell_enabled=True),
+            _show(_num("sell_min_soc", "…men aldrig under", 50, 0, 100, 1, "% SOC"), sell_enabled=True),
+        ],
+    },
+    {
+        "id": "peak", "title": "Effekttoppar", "icon": "peak", "group": "strategy",
+        "description": "Kapa effekttoppar för att hålla nere effektavgiften.",
+        "fields": [
+            _bool("peak_enabled", "Kapa effekttoppar", True),
+            _select("peak_window", "Effekten mäts som", "60",
+                    [("0", "Momentan effekt"), ("15", "Medel per kvart"), ("60", "Medel per timme")],
+                    "Välj samma som ditt elnätsbolag använder. Vid medelvärde jämförs prognosen för perioden mot gränsen."),
+            _num("peak_limit_day_w", "Effektgräns dagtid", 5000, 0, 50000, 100, "W"),
+            _num("peak_limit_night_w", "Effektgräns nattetid", 8000, 0, 50000, 100, "W", "0 = ingen kapning nattetid."),
+            _select("peak_action", "Vid effekttopp", "self_consumption",
+                    [("self_consumption", "Aktivera självförbrukning"), ("discharge", "Tvingad urladdning")]),
+            _num("peak_hysteresis_w", "Hysteres", 500, 0, 5000, 50, "W",
+                 "Toppkapningen avslutas först när effekten är så här mycket under gränsen."),
+            _num("peak_hold_s", "Minsta tid i toppkapning", 60, 0, 3600, 10, "s"),
+            _num("charge_margin_w", "Säkerhetsmarginal vid nätladdning", 300, 0, 5000, 50, "W",
+                 "Laddeffekten sänks automatiskt så att husets förbrukning + laddning håller sig under gränsen minus denna marginal."),
+        ],
+    },
+    {
+        "id": "battery", "title": "Batteri", "icon": "battery", "group": "strategy",
+        "fields": [
+            _num("battery_capacity_kwh", "Användbar kapacitet", 9.6, 0.5, 200, 0.1, "kWh"),
+            _num("target_soc", "Ladda från nät upp till", 100, 10, 100, 1, "%"),
+            _num("reserve_soc", "Effektreserv", 25, 0, 100, 1, "%",
+                 "Under denna nivå används batteriet bara för att kapa effekttoppar."),
+            _num("min_soc", "Lägsta nivå", 10, 0, 100, 1, "%", "Batteriet används aldrig under denna nivå."),
+            _num("round_trip_eff", "Verkningsgrad tur och retur", 90, 50, 100, 1, "%"),
+            _num("est_load_w", "Uppskattad förbrukning under dyra perioder", 1500, 0, 30000, 100, "W",
+                 "Används för att räkna ut hur mycket energi som behövs till nästa dyra period."),
+            _num("max_discharge_w", "Max urladdningseffekt", 5000, 0, 50000, 100, "W"),
+        ],
+    },
+    {
+        "id": "charging", "title": "Laddning & tider", "icon": "clock", "group": "strategy",
+        "fields": [
+            _bool("grid_charge_enabled", "Tillåt laddning från nät", True),
+            _num("charge_power_day_w", "Max laddeffekt dagtid", 3000, 0, 50000, 100, "W"),
+            _num("charge_power_night_w", "Max laddeffekt nattetid", 5000, 0, 50000, 100, "W"),
+            _num("min_charge_power_w", "Minsta meningsfulla laddeffekt", 500, 0, 10000, 50, "W",
+                 "Om tillgänglig effekt under gränsen är lägre än detta pausas laddningen."),
+            _time("day_start", "Dagtid börjar", "06:00"),
+            _time("day_end", "Dagtid slutar", "22:00"),
+            _bool("weekend_as_night", "Helger räknas som nattetid", False),
+        ],
+    },
+    {
+        "id": "solar", "title": "Solprognos", "icon": "sun", "group": "strategy",
+        "description": "Ladda mindre från nätet när en solig dag väntas. Prognoskälla och sensorer väljs under Enheter.",
+        "fields": [
+            _bool("solar_enabled", "Använd solprognos", False),
+            _show(_num("solar_threshold_kwh", "Solig dag när prognosen är minst", 15, 0, 500, 0.5, "kWh"),
+                  solar_enabled=True),
+            _show(_num("solar_target_soc", "Ladda då bara upp till", 50, 0, 100, 1, "%"), solar_enabled=True),
+        ],
+    },
+    {
+        "id": "general", "title": "Allmänt", "icon": "cog", "group": "strategy",
+        "fields": [
+            _bool("dry_run", "Simuleringsläge", True,
+                  "Allt räknas ut och visas, men inga scener aktiveras och inga värden skrivs till invertern. Stäng av när du har kontrollerat att besluten ser rätt ut."),
+            _num("interval_s", "Uppdateringsintervall", 10, 5, 120, 1, "s"),
+            _num("min_mode_time_s", "Minsta tid mellan lägesbyten", 120, 0, 3600, 10, "s",
+                 "Skyddar mot fladder. Gäller inte effekttoppar och manuella lägen som alltid går direkt."),
+            _num("reassert_min", "Återaktivera aktuell scen var", 15, 0, 1440, 1, "min",
+                 "Om läget ändrats utanför systemet (t.ex. i appen) sätts det tillbaka. 0 = av."),
+        ],
+    },
+    {
+        "id": "sensors", "title": "Sensorer", "icon": "sensor", "group": "entities",
+        "description": "Välj sensorer från dina befintliga integrationer (t.ex. mkaiser Sungrow, Nord Pool, Forecast.Solar).",
+        "fields": [
+            _entity("ent_soc", "Batteriets laddnivå (SOC %)", POWER_SENSOR, required=True),
+            _entity("ent_grid", "Nät – import eller nettoeffekt", POWER_SENSOR,
+                    "Positivt värde ska betyda köp från nät. Har du separata sensorer för import och export väljer du import här."),
+            _entity("ent_grid_export", "Nät – export (om separat sensor)", POWER_SENSOR),
+            _bool("grid_invert", "Invertera tecken på nätsensorn", False, "Slå på om sensorn visar export som positivt."),
+            _entity("ent_battery", "Batteri – urladdning eller nettoeffekt", POWER_SENSOR,
+                    "Positivt värde ska betyda urladdning. Har du separata sensorer väljer du urladdning här."),
+            _entity("ent_battery_charge", "Batteri – laddning (om separat sensor)", POWER_SENSOR),
+            _bool("battery_invert", "Invertera tecken på batterisensorn", False, "Slå på om sensorn visar laddning som positivt."),
+            _entity("ent_pv", "Solproduktion (effekt)", POWER_SENSOR),
+            _entity("ent_load", "Husets förbrukning (effekt)", POWER_SENSOR, "Valfri – räknas annars ut från övriga sensorer."),
+            _entity("ent_price", "Elpris", POWER_SENSOR, required=True),
+            _select("price_source", "Elprisets källa", "attributes",
+                    [("attributes", "Prislista i sensorns attribut (Nordpool HACS, Entso-e m.fl.)"),
+                     ("nordpool_official", "Officiella Nord Pool-integrationen")]),
+            _select("solar_source", "Solprognosens källa", "solcast",
+                    [("solcast", "Solcast"), ("forecast_solar", "Forecast.Solar"), ("custom", "Egna sensorer (kWh)")],
+                    "Används när 'Använd solprognos' är på under Strategi."),
+            _show(_select("solcast_scenario", "Solcast-scenario", "estimate",
+                          [("estimate", "Mest sannolikt (P50)"), ("estimate10", "Försiktigt (P10) – laddar mer från nät"),
+                           ("estimate90", "Optimistiskt (P90) – litar mer på solen")],
+                          "P10 betyder att det med 90 % sannolikhet blir minst så mycket sol."),
+                  solar_source="solcast"),
+            _entity("ent_solar_today", "Solprognos idag (kWh)", POWER_SENSOR,
+                    "Solcast: sensor.solcast_pv_forecast_forecast_today · Forecast.Solar: sensor.energy_production_today"),
+            _entity("ent_solar_tomorrow", "Solprognos imorgon (kWh)", POWER_SENSOR,
+                    "Solcast: sensor.solcast_pv_forecast_forecast_tomorrow · Forecast.Solar: sensor.energy_production_tomorrow"),
+        ],
+    },
+    {
+        "id": "control", "title": "Styrning", "icon": "control", "group": "entities",
+        "description": "Scener (eller skript) som systemet aktiverar för respektive läge, och reglage för effekt.",
+        "fields": [
+            _entity("scene_charge", "Ladda från nät", SCENE_DOMAINS, required=True),
+            _entity("scene_self_consumption", "Självförbrukning", SCENE_DOMAINS, required=True),
+            _entity("scene_hold", "Håll batteri (ingen urladdning)", SCENE_DOMAINS,
+                    "Valfri – saknas den används självförbrukning istället."),
+            _entity("scene_discharge", "Tvingad urladdning", SCENE_DOMAINS, "Valfri."),
+            _entity("scene_disabled", "När systemet stängs av", SCENE_DOMAINS,
+                    "Valfri – aktiveras en gång när du inaktiverar systemet, t.ex. självförbrukning."),
+            _entity("ent_charge_power", "Reglage för laddeffekt", NUMBER_DOMAINS,
+                    "Sätts automatiskt till rätt effekt (dag/natt, begränsad av effektgränsen)."),
+            _entity("ent_discharge_power", "Reglage för urladdningseffekt", NUMBER_DOMAINS, "Valfri."),
+            _entity("ent_enable", "På/av-brytare i Home Assistant", BOOL_DOMAINS,
+                    "Valfri – en input_boolean som speglar systemets på/av, så du kan styra det från automationer och dashboards."),
+        ],
+    },
+]
+
+FIELDS = {f["key"]: f for s in SECTIONS for f in s["fields"]}
+DEFAULTS = {k: f["default"] for k, f in FIELDS.items()}
+
+_ENTITY_RE = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
+_TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+# Kända namn från mkaiser/Sungrow, Nord Pool och Forecast.Solar – används av "Föreslå"-knappen.
+SUGGESTIONS = {
+    "ent_soc": ["sensor.battery_level", "sensor.battery_level_nominal", "sensor.battery_soc"],
+    "ent_grid": ["sensor.import_power", "sensor.meter_active_power"],
+    "ent_grid_export": ["sensor.export_power"],
+    "ent_battery": ["sensor.battery_discharging_power"],
+    "ent_battery_charge": ["sensor.battery_charging_power"],
+    "ent_pv": ["sensor.total_dc_power", "sensor.pv_power"],
+    "ent_load": ["sensor.load_power"],
+    "ent_solar_today": ["sensor.solcast_pv_forecast_forecast_today", "sensor.energy_production_today"],
+    "ent_solar_tomorrow": ["sensor.solcast_pv_forecast_forecast_tomorrow", "sensor.energy_production_tomorrow"],
+    "ent_charge_power": ["input_number.set_sg_forced_charge_discharge_power",
+                         "input_number.set_sg_battery_forced_charge_discharge_power",
+                         "number.battery_forced_charge_discharge_power"],
+    "ent_discharge_power": ["input_number.set_sg_battery_max_discharge_power"],
+}
+
+
+def _visible(field: dict, values: dict) -> bool:
+    cond = field.get("show_if") or {}
+    return all(values.get(k) == v for k, v in cond.items())
+
+
+def validate(raw: dict, base: dict | None = None) -> tuple[dict, dict]:
+    """Returnerar (rensade värden, fel per fält). Okända nycklar ignoreras."""
+    values = dict(base or DEFAULTS)
+    errors: dict[str, str] = {}
+    for key, field in FIELDS.items():
+        if key not in raw:
+            continue
+        v = raw[key]
+        t = field["type"]
+        try:
+            if t == "number":
+                if v is None or (isinstance(v, str) and v.strip() == ""):
+                    raise ValueError("Värde saknas")
+                if isinstance(v, bool):
+                    raise ValueError("Ogiltigt tal")
+                num = float(str(v).replace(",", "."))
+                if num != num or num in (float("inf"), float("-inf")):
+                    raise ValueError("Ogiltigt tal")
+                if num < field["min"] or num > field["max"]:
+                    raise ValueError(f"Måste vara mellan {field['min']} och {field['max']}")
+                if float(field["step"]).is_integer():
+                    num = int(round(num))
+                values[key] = num
+            elif t == "bool":
+                if isinstance(v, bool):
+                    values[key] = v
+                elif str(v).lower() in ("true", "1", "on", "yes"):
+                    values[key] = True
+                elif str(v).lower() in ("false", "0", "off", "no"):
+                    values[key] = False
+                else:
+                    raise ValueError("Ogiltigt värde")
+            elif t == "select":
+                allowed = [o["value"] for o in field["options"]]
+                if str(v) not in allowed:
+                    raise ValueError("Ogiltigt val")
+                values[key] = str(v)
+            elif t == "entity":
+                v = (v or "").strip()
+                if v and not _ENTITY_RE.match(v):
+                    raise ValueError("Ogiltigt entitets-id")
+                if v and v.split(".")[0] not in field["domains"]:
+                    raise ValueError("Fel typ av entitet – tillåtet: " + ", ".join(field["domains"]))
+                values[key] = v
+            elif t == "time":
+                v = str(v).strip()
+                if not _TIME_RE.match(v):
+                    raise ValueError("Ange tid som TT:MM")
+                values[key] = v
+        except (ValueError, TypeError) as err:
+            errors[key] = str(err) or "Ogiltigt värde"
+
+    # Logiska kontroller mellan fält
+    if values["min_soc"] > values["reserve_soc"]:
+        errors.setdefault("reserve_soc", "Effektreserven kan inte vara lägre än lägsta nivå")
+    if values["reserve_soc"] > values["target_soc"]:
+        errors.setdefault("target_soc", "Laddmålet måste vara minst lika högt som effektreserven")
+    if values["solar_target_soc"] > values["target_soc"] and values["solar_enabled"]:
+        errors.setdefault("solar_target_soc", "Bör vara lägre än ordinarie laddmål")
+    if values["sell_enabled"] and values["sell_min_soc"] < values["min_soc"]:
+        errors.setdefault("sell_min_soc", "Kan inte vara lägre än batteriets lägsta nivå")
+    return values, errors
+
+
+class SettingsStore:
+    def __init__(self, path: str):
+        self.path = path
+        self.values = dict(DEFAULTS)
+        self.load()
+
+    def load(self) -> None:
+        if not os.path.exists(self.path):
+            return
+        try:
+            with open(self.path, encoding="utf-8") as fh:
+                raw = json.load(fh)
+        except (OSError, ValueError) as err:
+            _LOG.error("Kunde inte läsa inställningar (%s) – använder standardvärden", err)
+            return
+        values, errors = validate(raw)
+        for key in errors:  # Behåll standardvärde för fält som inte går att läsa
+            if key in raw and key in FIELDS:
+                _LOG.warning("Ignorerar ogiltig inställning %s=%r: %s", key, raw.get(key), errors[key])
+        # Kontroller mellan fält ska inte kasta bort en annars giltig fil
+        self.values = values
+
+    def update(self, raw: dict) -> dict:
+        values, errors = validate(raw, self.values)
+        if errors:
+            return errors
+        self.values = values
+        self._write()
+        return {}
+
+    def _write(self) -> None:
+        directory = os.path.dirname(self.path) or "."
+        os.makedirs(directory, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=directory, prefix=".settings")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(self.values, fh, indent=2, ensure_ascii=False)
+        os.replace(tmp, self.path)
+
+    def __getitem__(self, key):
+        return self.values[key]

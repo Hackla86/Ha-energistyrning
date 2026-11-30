@@ -1,0 +1,129 @@
+"""Integrationstester: Controller mot en simulerad Home Assistant."""
+import asyncio
+import json
+import os
+from datetime import datetime, timedelta, timezone
+
+from app import strategy as st
+from app.controller import Controller
+from app.demo import DEMO_SETTINGS, FakeHA
+from app.settings import SettingsStore
+
+
+class RecordingHA(FakeHA):
+    def __init__(self):
+        super().__init__()
+        self.calls = []
+
+    async def call_service(self, domain, service, data, return_response=False):
+        self.calls.append((domain, service, dict(data)))
+        return await super().call_service(domain, service, data, return_response)
+
+
+def make(tmp_path, **overrides):
+    path = os.path.join(tmp_path, "settings.json")
+    with open(path, "w") as fh:
+        json.dump({**DEMO_SETTINGS, **overrides}, fh)
+    ha = RecordingHA()
+    ctl = Controller(ha, SettingsStore(path), str(tmp_path))
+    return ha, ctl
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def test_dry_run_never_calls_services(tmp_path):
+    ha, ctl = make(tmp_path, dry_run=True)
+    ctl.enabled = True
+    run(ctl.cycle())
+    assert ctl.status["ready"] and ctl.status["mode"] in st.MODES
+    assert not [c for c in ha.calls if c[1] in ("turn_on", "set_value")]
+
+
+def test_disabled_never_calls_services(tmp_path):
+    ha, ctl = make(tmp_path, dry_run=False)
+    run(ctl.cycle())
+    assert ha.calls == []
+    assert ctl.status["mode"] == st.OFF
+
+
+def test_enabled_activates_scene_once(tmp_path):
+    ha, ctl = make(tmp_path, dry_run=False, reassert_min=0)
+    ctl.enabled = True
+
+    async def go():
+        await ctl.cycle()
+        await ctl.cycle()
+    run(go())
+    scenes = [c for c in ha.calls if c[0] == "scene"]
+    assert len(scenes) == 1
+    expected = {st.CHARGE: "scene.batteri_ladda_fran_nat", st.SELF: "scene.batteri_sjalvforbrukning",
+                st.HOLD: "scene.batteri_vila"}[ctl.applied_mode]
+    assert scenes[0][2]["entity_id"] == expected
+
+
+def test_min_mode_time_blocks_flapping(tmp_path):
+    ha, ctl = make(tmp_path, dry_run=False, min_mode_time_s=600)
+    ctl.enabled = True
+    ctl.applied_mode = st.HOLD
+    ctl.mode_since = datetime.now(timezone.utc)
+    d = st.Decision(st.SELF, "test")
+    run(ctl._apply(d, datetime.now(timezone.utc), {}))
+    assert ctl.applied_mode == st.HOLD and ctl.pending == st.SELF and ha.calls == []
+    # Brådskande (effekttopp) går direkt
+    run(ctl._apply(st.Decision(st.SELF, "topp", urgent=True, peak=True), datetime.now(timezone.utc), {}))
+    assert ctl.applied_mode == st.SELF and len(ha.calls) == 1
+
+
+def test_charge_power_written_before_scene(tmp_path):
+    ha, ctl = make(tmp_path, dry_run=False)
+    ctl.enabled = True
+    state = {"attributes": {"unit_of_measurement": "W", "min": 0, "max": 5000, "step": 10}}
+    run(ctl._apply(st.Decision(st.CHARGE, "billigt", charge_w=3217), datetime.now(timezone.utc),
+                   {"ent_charge_power": state}))
+    assert ha.calls[0][1] == "set_value" and ha.calls[0][2]["value"] == 3220
+    assert ha.calls[1][0] == "scene"
+    # Liten höjning skrivs inte, sänkning skrivs
+    run(ctl._apply(st.Decision(st.CHARGE, "x", charge_w=3300), datetime.now(timezone.utc), {"ent_charge_power": state}))
+    assert len(ha.calls) == 2
+    run(ctl._apply(st.Decision(st.CHARGE, "x", charge_w=2000), datetime.now(timezone.utc), {"ent_charge_power": state}))
+    assert ha.calls[-1][2]["value"] == 2000
+
+
+def test_kw_number_entity(tmp_path):
+    ha, ctl = make(tmp_path, dry_run=False)
+    state = {"attributes": {"unit_of_measurement": "kW", "min": 0, "max": 5, "step": 0.1}}
+    run(ctl._set_number("number.x", 2550, state))
+    assert ha.calls[-1][2]["value"] == 2.6 or ha.calls[-1][2]["value"] == 2.5
+
+
+def test_disable_activates_disable_scene(tmp_path):
+    ha, ctl = make(tmp_path, dry_run=False)
+    ctl.enabled = True
+    run(ctl.set_enabled(False))
+    assert ("scene", "turn_on", {"entity_id": "scene.batteri_sjalvforbrukning"}) in ha.calls
+    assert not ctl.enabled
+
+
+def test_override_expires(tmp_path):
+    ha, ctl = make(tmp_path, dry_run=True)
+    ctl.enabled = True
+    ctl.override = {"mode": st.HOLD, "until": (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()}
+    run(ctl.cycle())
+    assert ctl.override is None
+
+
+def test_missing_config_does_nothing(tmp_path):
+    ha, ctl = make(tmp_path, dry_run=False, ent_soc="")
+    ctl.enabled = True
+    run(ctl.cycle())
+    assert not [c for c in ha.calls if c[0] == "scene"]
+    assert ctl.status["errors"]
+
+
+def test_state_persists(tmp_path):
+    ha, ctl = make(tmp_path)
+    run(ctl.set_enabled(True))
+    _, ctl2 = make(tmp_path)
+    assert ctl2.enabled
