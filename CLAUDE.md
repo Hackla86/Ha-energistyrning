@@ -32,4 +32,16 @@ efter elpris, effekttariff och solprognos. All text i GUI och loggar är på sve
   eller `podman build -t energistyrning-test energistyrning && podman run --rm -p 8099:8099 -e DEMO=1 -e DATA_DIR=/tmp/demo energistyrning-test`.
 - Vid ändring: höj `version` i `energistyrning/config.yaml` **och** `VERSION` i `app/main.py`, uppdatera `CHANGELOG.md`, så kan användaren klicka Uppdatera i HA.
 - Tillägget startar i simuleringsläge – säkerhet först, styr aldrig invertern utan att användaren bett om det.
-- Status 2026-11-30: version 1.1.1 installerad i användarens HA. Ej verifierat ännu: mkaisers exakta entitetsnamn, Solcast-attributen hos användaren, aarch64-bygge.
+- Status 2026-11-30: version 1.2.2 publicerad. Innehåller elpris/effekt/solprognos (Solcast) och elbilsmodul.
+  Ej verifierat mot användarens riktiga HA: mkaisers exakta entitetsnamn, Solcast-attribut, aarch64-bygge.
+
+## Elbil (go-e Charger V4, 3 faser + Polestar 2)
+- Integration: go-eCharger APIv2 Connect (marq24, domän goecharger_api2).
+- Entiteter: `sensor.goe_<sn>_nrg_11` (effekt W), `number.goe_<sn>_amp` (6–32 A), `select.goe_<sn>_frc`
+  (Force state, råa värden "0"=Neutral/tillåt, "1"=Off/paus, "2"=On/tvinga – använd aldrig 2).
+- Integrationens egen PV-överskottsfunktion (`switch.goe_…_fup`) ska vara av när vi styr.
+
+## Idéer / nästa steg (användaren har inte beställt än)
+- Automatisk 1/3-fasväxling via `select.goe_<sn>_psm` (options "0","1","2" – betydelse ej bekräftad) så bilen kan ladda vid lågt utrymme.
+- Ladda bilen billigaste timmarna före avresetid utifrån Polestarns SOC.
+- Solöverskottsladdning av bilen sommartid.
