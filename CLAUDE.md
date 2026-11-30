@@ -7,7 +7,16 @@ efter elpris, effekttariff och solprognos. All text i GUI och loggar är på sve
 - Sungrow-växelriktare, sensorer och styrning via **mkaiser**-integrationen (Modbus).
 - Effekttariff → effekttoppar ska kapas. Elpris från Nordpool. Solprognos från **Solcast**.
 - Laddning/urladdning/självförbrukning styrs via **scener som användaren väljer i GUI:t**. Laddeffekt sätts via ett number/input_number.
-- HA står på en annan plats → installeras via GitHub-repot `Hackla86/ha-energistyrning` (tilläggsbutik → Repositories).
+- HA står på en annan plats → installeras via GitHub-repot `Hackla86/ha-energistyrning`
+  (heter egentligen `Ha-energistyrning`; tilläggsbutik → ⋮ → Kodförråd). Inte via HACS.
+- Elpris: Nordpool (troligen HACS-varianten) – källa "Automatiskt" läser prislistan ur sensorns attribut.
+
+## Publicera en ändring
+1. Höj version i `energistyrning/config.yaml` och `VERSION` i `energistyrning/app/main.py`, skriv i `CHANGELOG.md`.
+2. Kör testerna, commit, `git push origin main`. Push kräver användarens GitHub-token (fine-grained,
+   Contents: Read and write på repot). Be användaren skriva in den själv – spara den aldrig i filer eller git-config.
+3. Användaren klickar Uppdatera på tillägget i HA.
+4. Användaren laddar inte upp via GitHubs webb – det tappade mappar förut.
 
 ## Struktur
 - `energistyrning/app/settings.py` – alla inställningar. Nytt fält här = syns automatiskt i GUI:t.
@@ -23,4 +32,4 @@ efter elpris, effekttariff och solprognos. All text i GUI och loggar är på sve
   eller `podman build -t energistyrning-test energistyrning && podman run --rm -p 8099:8099 -e DEMO=1 -e DATA_DIR=/tmp/demo energistyrning-test`.
 - Vid ändring: höj `version` i `energistyrning/config.yaml` **och** `VERSION` i `app/main.py`, uppdatera `CHANGELOG.md`, så kan användaren klicka Uppdatera i HA.
 - Tillägget startar i simuleringsläge – säkerhet först, styr aldrig invertern utan att användaren bett om det.
-- Ej verifierat ännu: mot riktig HA, mkaisers exakta entitetsnamn, Solcast-attributen hos användaren, aarch64-bygge.
+- Status 2026-11-30: version 1.1.1 installerad i användarens HA. Ej verifierat ännu: mkaisers exakta entitetsnamn, Solcast-attributen hos användaren, aarch64-bygge.
