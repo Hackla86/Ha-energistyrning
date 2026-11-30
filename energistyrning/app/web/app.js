@@ -457,6 +457,7 @@ async function loadSettings() {
   try {
     const data = await api("api/settings");
     state.sections = data.sections;
+    state.optionLabels = data.option_labels || {};
     state.saved = { ...data.values };
     state.draft = { ...data.values };
     state.errors = {};
@@ -517,8 +518,10 @@ function renderField(f) {
     const opts = [...((e && e.options) || [])];
     if (v && !opts.includes(v)) opts.push(v);
     const hint = !state.entities ? "Hämtar…" : opts.length ? "Välj…" : "Inga alternativ hittades";
+    const suffix = Object.keys(state.optionLabels || {}).find((sfx) => (src || "").endsWith(sfx));
+    const labels = suffix ? state.optionLabels[suffix] : {};
     control = `<select id="f_${f.key}" data-key="${f.key}"><option value="">${hint}</option>${opts.map((o) =>
-      `<option value="${esc(o)}" ${o === v ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
+      `<option value="${esc(o)}" ${o === v ? "selected" : ""}>${esc(labels[o] ? o + " = " + labels[o] : o)}</option>`).join("")}</select>`;
     if (!state.entities && !loadEntities.busy) { loadEntities.busy = true; loadEntities().finally(() => (loadEntities.busy = false)); }
   } else if (f.type === "time") {
     control = `<input type="time" id="f_${f.key}" data-key="${f.key}" value="${esc(v)}">`;

@@ -12,9 +12,9 @@ from .controller import Controller
 from .ha_client import HAClient, HAError
 import re
 
-from .settings import SECTIONS, SUGGEST_PATTERNS, SUGGESTIONS, SettingsStore
+from .settings import GOE_FRC_LABELS, SECTIONS, SUGGEST_PATTERNS, SUGGESTIONS, SettingsStore, guess_ev_options
 
-VERSION = "1.2.1"
+VERSION = "1.2.2"
 WEB_DIR = os.path.join(os.path.dirname(__file__), "web")
 INGRESS_IPS = {"172.30.32.2", "127.0.0.1", "::1"}
 
@@ -56,7 +56,8 @@ async def get_status(request):
 
 
 async def get_settings(request):
-    return web.json_response({"sections": SECTIONS, "values": request.app["settings"].values})
+    return web.json_response({"sections": SECTIONS, "values": request.app["settings"].values,
+                              "option_labels": {"_frc": GOE_FRC_LABELS}})
 
 
 async def post_settings(request):
@@ -112,12 +113,7 @@ async def post_suggest(request):
     ctl = found.get("ent_ev_control")
     if ctl:
         opts = next((s.get("attributes", {}).get("options") for s in states if s.get("entity_id") == ctl), None) or []
-        pause = next((o for o in opts if re.search(r"\b(off|aus|av|stop|don)", str(o), re.I)), None)
-        resume = next((o for o in opts if re.search(r"neutral", str(o), re.I)), None)
-        if pause:
-            found["ev_pause_option"] = str(pause)
-        if resume:
-            found["ev_resume_option"] = str(resume)
+        found.update(guess_ev_options(ctl, opts))
     solar = found.get("ent_solar_tomorrow") or found.get("ent_solar_today") or ""
     if solar.startswith("sensor.solcast"):
         found["solar_source"] = "solcast"

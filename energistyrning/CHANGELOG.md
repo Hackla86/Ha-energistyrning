@@ -1,5 +1,8 @@
 # Ändringslogg
 
+## 1.2.2
+- go-e "Force state" använder koderna 0/1/2 i go-eCharger APIv2 Connect: listan visar nu 0 = Neutral, 1 = Off, 2 = On och "Hitta"-knappen väljer 1 (paus) och 0 (tillåt).
+
 ## 1.2.1
 - Laddboxen kan pausas/startas direkt via go-e "Force state" (select) eller en brytare – scener behövs inte längre.
 - Värdena för paus/tillåt väljs i en lista med laddboxens egna alternativ.

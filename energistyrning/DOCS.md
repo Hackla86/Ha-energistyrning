@@ -66,7 +66,7 @@ Slå på under **Strategi → Elbil** och välj entiteter under **Enheter → El
 - **Laddboxens effekt**: `sensor.goe_<serienr>_nrg_11` (Power total)
 - **Laddström**: `number.goe_<serienr>_amp` (Requested current)
 - **Start/stopp av laddning**: `select.goe_<serienr>_frc` (Force state). Välj sedan värdet för
-  *PAUSA* (oftast *Off*) och *TILLÅT* (oftast *Neutral*) i listorna, som visar laddboxens egna alternativ.
+  *PAUSA* = `1` (Off) och *TILLÅT* = `0` (Neutral). Välj inte `2` (On), som tvingar laddning i listorna, som visar laddboxens egna alternativ.
   En brytare (switch/input_boolean) fungerar också. Scener går fortfarande att använda som alternativ.
 
 Så fungerar det:

@@ -412,3 +412,9 @@ def test_battery_priority_ignores_car_for_battery_charging():
     assert d.mode == st.CHARGE and d.charge_w == 5000
     s["ev_priority"] = "car"
     assert st.decide(at(2, 10), plan, live_, s, TZ, False).mode == st.HOLD  # bilen tar utrymmet
+
+
+def test_guess_goe_frc_options():
+    from app.settings import guess_ev_options
+    assert guess_ev_options("select.goe_012345_frc", ["0", "1", "2"]) == {"ev_pause_option": "1", "ev_resume_option": "0"}
+    assert guess_ev_options("select.x", ["Neutral", "Off", "On"]) == {"ev_pause_option": "Off", "ev_resume_option": "Neutral"}

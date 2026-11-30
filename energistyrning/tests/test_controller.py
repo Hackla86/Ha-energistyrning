@@ -164,7 +164,7 @@ def test_ev_restored_when_disabled(tmp_path):
     ctl.enabled = True
     ctl.ev_paused = True
     run(ctl.set_enabled(False))
-    assert ("select", "select_option", {"entity_id": "select.goe_123456_frc", "option": "Neutral"}) in ha.calls
+    assert ("select", "select_option", {"entity_id": "select.goe_123456_frc", "option": "0"}) in ha.calls
     assert any(c[2].get("value") == 16 for c in ha.calls if c[1] == "set_value")
 
 
@@ -181,9 +181,9 @@ def test_ev_pause_via_select(tmp_path):
     ha, ctl = make(tmp_path, dry_run=False, ev_enabled=True, peak_limit_day_w=3000, peak_limit_night_w=3000)
     ctl.enabled = True
     run(ctl._apply_ev(st.EVDecision(6, True, "test"), {}))
-    assert ("select", "select_option", {"entity_id": "select.goe_123456_frc", "option": "Off"}) in ha.calls
+    assert ("select", "select_option", {"entity_id": "select.goe_123456_frc", "option": "1"}) in ha.calls
     run(ctl._apply_ev(st.EVDecision(8, False, "test"), {}))
-    assert ("select", "select_option", {"entity_id": "select.goe_123456_frc", "option": "Neutral"}) in ha.calls
+    assert ("select", "select_option", {"entity_id": "select.goe_123456_frc", "option": "0"}) in ha.calls
 
 
 def test_ev_pause_via_switch(tmp_path):

@@ -237,9 +237,9 @@ SECTIONS = [
             _entity("ent_ev_control", "Start/stopp av laddning", EV_CONTROL_DOMAINS,
                     "go-e: 'Force state' (select.goe_…_frc). Går även med en brytare (switch/input_boolean)."),
             _show_if_select(_option("ev_pause_option", "…värde för PAUSA", "ent_ev_control",
-                                    "go-e: oftast 'Off'.")),
+                                    "go-e: 1 = Off (stoppa laddning).")),
             _show_if_select(_option("ev_resume_option", "…värde för TILLÅT laddning", "ent_ev_control",
-                                    "go-e: oftast 'Neutral' (laddboxen bestämmer själv).")),
+                                    "go-e: 0 = Neutral (laddboxen bestämmer själv). Välj inte 2 = On, då tvingas laddning.")),
             _entity("scene_ev_pause", "Alternativ: scen för att pausa", SCENE_DOMAINS,
                     "Behövs bara om du inte valt start/stopp ovan."),
             _entity("scene_ev_resume", "Alternativ: scen för att tillåta laddning", SCENE_DOMAINS),
@@ -279,6 +279,26 @@ SUGGEST_PATTERNS = {
     "ent_ev_control": [r"^select\.goe_\w+_frc$"],
     "ent_ev_soc": [r"^sensor\.polestar_\w*battery_charge_level$", r"^sensor\.polestar_\w*_soc$"],
 }
+
+
+# go-e API v2: frc (Force state) 0 = Neutral (laddboxen bestämmer), 1 = Off (stopp), 2 = On (tvinga).
+GOE_FRC_LABELS = {"0": "Neutral – laddboxen bestämmer", "1": "Off – stoppa laddning", "2": "On – tvinga laddning"}
+
+
+def guess_ev_options(entity_id: str, options: list) -> dict:
+    """Gissar värdena för paus/tillåt utifrån entitetens alternativ."""
+    import re
+    opts = [str(o) for o in options or []]
+    if entity_id.endswith("_frc") and {"0", "1"} <= set(opts):
+        return {"ev_pause_option": "1", "ev_resume_option": "0"}
+    out = {}
+    pause = next((o for o in opts if re.search(r"\b(off|aus|av|stop|don)", o, re.I)), None)
+    resume = next((o for o in opts if re.search(r"neutral", o, re.I)), None)
+    if pause:
+        out["ev_pause_option"] = pause
+    if resume:
+        out["ev_resume_option"] = resume
+    return out
 
 
 def _visible(field: dict, values: dict) -> bool:
