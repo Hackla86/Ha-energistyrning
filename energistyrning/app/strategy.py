@@ -31,6 +31,7 @@ MODE_LABELS = {
 }
 
 PV_SURPLUS_W = 200  # Solöverskott som räknas som "solen laddar batteriet"
+EV_CHARGING_W = 500  # Laddaren räknas som aktiv över denna effekt
 
 
 @dataclass
@@ -80,7 +81,8 @@ class Live:
     grid_w: float | None = None      # + = köp från nät
     battery_w: float | None = None   # + = urladdning
     pv_w: float | None = None
-    load_w: float | None = None
+    load_w: float | None = None      # hela husets förbrukning, inklusive elbilen
+    ev_w: float | None = None        # elbilsladdarens effekt (ingår i load_w)
 
     @property
     def net_demand(self) -> float | None:
@@ -90,6 +92,10 @@ class Live:
         if self.grid_w is not None and self.battery_w is not None:
             return self.grid_w + self.battery_w
         return None
+
+    @property
+    def ev_charging(self) -> bool:
+        return self.ev_w is not None and self.ev_w > EV_CHARGING_W
 
     @property
     def pv_surplus(self) -> bool:
@@ -409,7 +415,10 @@ def decide(now: datetime, plan: Plan, live: Live, s: dict, tz: tzinfo,
                 return Decision(fallback(HOLD, available),
                                 "Laddning blockerad – husets effekt okänd (nätsensor saknas), skyddar effektgränsen",
                                 urgent=True)
-            headroom = limit - net - float(s["charge_margin_w"])
+            base = net
+            if s["ev_enabled"] and s["ev_priority"] == "battery" and live.ev_w:
+                base = net - live.ev_w  # Bilen får det som blir över
+            headroom = limit - base - float(s["charge_margin_w"])
             if headroom < power:
                 power = headroom
                 reason += f" (begränsad av effektgräns {limit:.0f} W)"
@@ -465,7 +474,15 @@ def decide(now: datetime, plan: Plan, live: Live, s: dict, tz: tzinfo,
             return Decision(SELF, prefix + "Batteriet räcker till nästa dyra period – använder överskottet")
         return Decision(HOLD, prefix + f"Sparar batteriet till dyr period kl {_hhmm(plan.slots[nb.start].start, tz)}")
 
-    # 3. Prisplan
+    # 3. Prisplan (+ elbilsregeln)
+    d = _plan_decision(plan, live, s, tz, local, soc, reserve, idle, charge, available)
+    if (s["ev_enabled"] and s["ev_hold_battery"] and live.ev_charging and d.mode == SELF
+            and not live.pv_surplus and HOLD in available):
+        return Decision(HOLD, f"Elbilen laddar ({live.ev_w / 1000:.1f} kW) – hembatteriet sparas".replace(".", ","))
+    return d
+
+
+def _plan_decision(plan, live, s, tz, local, soc, reserve, idle, charge, available) -> Decision:
     cur = plan.current
     if cur is None:
         return idle()
@@ -484,3 +501,43 @@ def decide(now: datetime, plan: Plan, live: Live, s: dict, tz: tzinfo,
             return Decision(fallback(HOLD, available), f"Dyrt pris men effektreserven ({reserve:.0f} %) nådd")
         return Decision(SELF, f"Dyrt pris ({_fmt(cur.price)}) – använder batteriet")
     return idle()
+
+
+# ---------------------------------------------------------------- elbil
+
+@dataclass
+class EVDecision:
+    current_a: int
+    paused: bool
+    reason: str
+    available_w: float | None = None
+
+
+def ev_watts_per_amp(s: dict) -> float:
+    return float(s["ev_voltage"]) * int(s["ev_phases"])
+
+
+def ev_decide(local: datetime, live: Live, s: dict, battery: Decision | None,
+              was_paused: bool = False) -> EVDecision:
+    """Laddström för elbilen så att huset + bil (+ ev. hembatteri) håller sig under effektgränsen."""
+    mn, mx = int(s["ev_min_current"]), int(s["ev_max_current"])
+    per_amp = ev_watts_per_amp(s)
+    limit = peak_limit_at(local, s)
+    if limit <= 0:
+        return EVDecision(mx, False, "Ingen effektgräns just nu – full laddström")
+    net = live.net_demand
+    if net is None:
+        return EVDecision(mn, False, "Husets effekt okänd – lägsta laddström för säkerhets skull")
+    house = net - (live.ev_w or 0.0)
+    avail = limit - house - float(s["charge_margin_w"])
+    if s["ev_priority"] == "battery" and battery is not None and battery.mode == CHARGE and battery.charge_w:
+        avail -= battery.charge_w
+    amps = math.floor(avail / per_amp)
+    if was_paused and amps < mn + 1:
+        # Hysteres: starta inte om förrän det finns minst 1 A extra marginal
+        return EVDecision(mn, True, f"Pausad – {max(0, avail):.0f} W kvar under effektgränsen {limit:.0f} W", avail)
+    if amps >= mx:
+        return EVDecision(mx, False, f"Full laddström ({mx} A) – gott om utrymme under effektgränsen", avail)
+    if amps >= mn:
+        return EVDecision(amps, False, f"Begränsad till {amps} A av effektgränsen {limit:.0f} W", avail)
+    return EVDecision(mn, True, f"Pausad – {max(0, avail):.0f} W kvar under effektgränsen {limit:.0f} W", avail)

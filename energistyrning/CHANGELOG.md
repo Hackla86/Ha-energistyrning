@@ -1,5 +1,11 @@
 # Ändringslogg
 
+## 1.2.0
+- Ny modul **Elbil** (go-e Charger): laddströmmen anpassas löpande så att huset + bilen håller sig under effektgränsen, med paus/återupptagning via scener.
+- Hembatteriet hålls medan bilen laddar (valbart), så att det inte töms i bilen.
+- Valbar prioritet mellan bil och hembatteri vid nätladdning.
+- Bilens laddnivå (t.ex. Polestar) och laddboxen visas i översikten och energiflödet.
+
 ## 1.1.1
 - Ny elpriskälla "Automatiskt" (standard): läser prislistan från sensorns attribut och använder Nord Pool-tjänsten bara om listan saknas.
 - Om Nord Pool-tjänsten svarar med fel används prislistan i sensorns attribut när den finns.

@@ -346,3 +346,69 @@ def test_forecast_plain_and_units():
     assert read_forecast({"state": "5400", "attributes": {"unit_of_measurement": "Wh"}}, "forecast_solar") == 5.4
     assert read_forecast({"state": "unavailable", "attributes": {}}, "solcast") is None
     assert read_forecast(None, "custom") is None
+
+
+
+# ------------------------------------------------------------------ elbil
+
+def EV(**kw):
+    base = dict(ev_enabled=True, ev_phases="3", ev_voltage=230, ev_min_current=6, ev_max_current=16,
+                ev_priority="car", ev_hold_battery=True, charge_margin_w=300)
+    base.update(kw)
+    return S(**base)
+
+
+def test_ev_amps_limited_by_peak():
+    s = EV(peak_enabled=True, peak_limit_day_w=11000)
+    # Hus 2000 W + bil 11000 W => tillgängligt för bil: 11000-2000-300 = 8700 W = 12 A (690 W/A)
+    d = st.ev_decide(datetime(2026, 1, 15, 12, tzinfo=TZ), st.Live(load_w=13000, pv_w=0, ev_w=11000), s, None)
+    assert d.current_a == 12 and not d.paused
+
+
+def test_ev_full_and_pause():
+    s = EV(peak_enabled=True, peak_limit_day_w=20000)
+    assert st.ev_decide(datetime(2026, 1, 15, 12, tzinfo=TZ), st.Live(load_w=2000, ev_w=0), s, None).current_a == 16
+    s = EV(peak_enabled=True, peak_limit_day_w=5000)
+    d = st.ev_decide(datetime(2026, 1, 15, 12, tzinfo=TZ), st.Live(load_w=5500, ev_w=4140), s, None)
+    assert d.paused  # 5000-1360-300 = 3340 W < 6 A (4140 W)
+
+
+def test_ev_resume_hysteresis():
+    s = EV(peak_enabled=True, peak_limit_day_w=5000)
+    t = datetime(2026, 1, 15, 12, tzinfo=TZ)
+    # 5000-300-500 = 4200 W = 6 A – räcker för att fortsätta, men inte för att starta om efter paus
+    assert not st.ev_decide(t, st.Live(load_w=500, ev_w=0), s, None).paused
+    assert st.ev_decide(t, st.Live(load_w=500, ev_w=0), s, None, was_paused=True).paused
+
+
+def test_ev_battery_priority():
+    s = EV(peak_enabled=True, peak_limit_night_w=11000, ev_priority="battery")
+    batt = st.Decision(st.CHARGE, "x", charge_w=3000)
+    d = st.ev_decide(datetime(2026, 1, 15, 2, tzinfo=TZ), st.Live(load_w=1000, ev_w=0), s, batt)
+    # 11000-1000-300-3000 = 6700 W => 9 A
+    assert d.current_a == 9
+
+
+def test_ev_no_limit_full_current():
+    s = EV(peak_enabled=False)
+    assert st.ev_decide(datetime(2026, 1, 15, 12, tzinfo=TZ), st.Live(load_w=9000), s, None).current_a == 16
+
+
+def test_battery_held_while_car_charges():
+    s = EV(peak_enabled=False)
+    plan = st.build_plan(day_slots(WINTER), at(18, 5), soc=80, target=100, s=s, tz=TZ)
+    d = st.decide(at(18, 5), plan, st.Live(soc=80, grid_w=12000, battery_w=0, load_w=12000, pv_w=0, ev_w=11000),
+                  s, TZ, False)
+    assert d.mode == st.HOLD and "Elbilen" in d.reason
+    d = st.decide(at(18, 5), plan, st.Live(soc=80, load_w=1500, pv_w=0, ev_w=0), s, TZ, False)
+    assert d.mode == st.SELF
+
+
+def test_battery_priority_ignores_car_for_battery_charging():
+    s = EV(peak_enabled=True, peak_limit_night_w=11000, ev_priority="battery", charge_power_night_w=5000)
+    plan = st.build_plan(day_slots(WINTER), at(2, 10), soc=20, target=100, s=s, tz=TZ)
+    live_ = st.Live(soc=20, load_w=12000, pv_w=0, ev_w=11000)  # hus 1000 W
+    d = st.decide(at(2, 10), plan, live_, s, TZ, False)
+    assert d.mode == st.CHARGE and d.charge_w == 5000
+    s["ev_priority"] = "car"
+    assert st.decide(at(2, 10), plan, live_, s, TZ, False).mode == st.HOLD  # bilen tar utrymmet

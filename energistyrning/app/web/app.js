@@ -24,6 +24,7 @@ const ICON = {
   cog: "M3 6h10v2H3zm14 0h4v2h-4zm-2-2h2v6h-2zM3 16h4v2H3zm8 0h10v2H11zm-2-2h2v6H9z",
   sensor: "M2 11h4l3-7 4 14 3-7h6v2h-4.6L13 22 9 8.5 7.4 13H2z",
   control: "M7 7h10a5 5 0 0 1 0 10H7A5 5 0 0 1 7 7zm10 2a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
+  car: "M5 11l1.5-4.5A2 2 0 0 1 8.4 5h7.2a2 2 0 0 1 1.9 1.5L19 11v6a1 1 0 0 1-1 1h-1a1 1 0 0 1-1-1v-1H8v1a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-6zm2.2-1h9.6l-1-3H8.2l-1 3zM7.5 14a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zm9 0a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z",
 };
 const svgIcon = (name, cls = "") => `<svg class="${cls}" viewBox="0 0 24 24"><path fill-rule="evenodd" d="${ICON[name] || ICON.info}"/></svg>`;
 
@@ -112,6 +113,7 @@ function renderStatus() {
   renderSoc(s);
   renderPrice(s);
   renderPeak(s);
+  renderEv(s);
   renderChart(s);
   renderLog($("#logShort"), s.log || [], 5);
   if (state.tab === "log") renderLog($("#logFull"), s.log || [], 200);
@@ -228,28 +230,31 @@ const FLOW = {
   grid: { d: "M102 165L178 165", color: "var(--grid)" },
   load: { d: "M222 165L298 165", color: "var(--house)" },
   batt: { d: "M200 187L200 238", color: "var(--battery)" },
+  car: { d: "M338 203L338 240", color: "var(--car)" },
 };
 const NODES = {
   pv: { x: 200, y: 52, icon: "sun", color: "var(--solar)", pos: "right" },
   grid: { x: 62, y: 165, icon: "grid", color: "var(--grid)", pos: "below" },
-  load: { x: 338, y: 165, icon: "house", color: "var(--house)", pos: "below" },
-  batt: { x: 200, y: 278, icon: "battery", color: "var(--battery)", pos: "right" },
+  load: { x: 338, y: 165, icon: "house", color: "var(--house)", pos: "above" },
+  batt: { x: 200, y: 278, icon: "battery", color: "var(--battery)", pos: "below" },
+  car: { x: 338, y: 278, icon: "car", color: "var(--car)", pos: "below" },
 };
 const ARC = 2 * Math.PI * 38;
 function buildFlow() {
   const lines = Object.entries(FLOW).map(([k, f]) =>
-    `<path class="pf-line" d="${f.d}"/><path id="pf-f-${k}" class="pf-flow" stroke="${f.color}" d="${f.d}" style="display:none"/>`).join("");
+    `<g id="pf-g-${k}"><path class="pf-line" d="${f.d}"/><path id="pf-f-${k}" class="pf-flow" stroke="${f.color}" d="${f.d}" style="display:none"/></g>`).join("");
   const nodes = Object.entries(NODES).map(([k, n]) => {
-    const lx = n.pos === "right" ? n.x + 52 : n.x, ly = n.pos === "right" ? n.y + 4 : n.y + 58;
+    const lx = n.pos === "right" ? n.x + 52 : n.x;
+    const ly = n.pos === "right" ? n.y + 4 : n.pos === "above" ? n.y - 48 : n.y + 58;
     const anchor = n.pos === "right" ? "start" : "middle";
     const arc = k === "batt" ? `<circle id="pf-soc" cx="${n.x}" cy="${n.y}" r="38" fill="none" stroke="var(--battery)" stroke-width="4"
         stroke-linecap="round" stroke-dasharray="0 ${ARC}" transform="rotate(-90 ${n.x} ${n.y})"/>` : "";
-    return `<g class="pf-node"><circle class="ring" cx="${n.x}" cy="${n.y}" r="38" stroke="${n.color}" stroke-opacity=".28"/>${arc}
+    return `<g class="pf-node" id="pf-n-${k}"><circle class="ring" cx="${n.x}" cy="${n.y}" r="38" stroke="${n.color}" stroke-opacity=".28"/>${arc}
       <g transform="translate(${n.x - 11} ${n.y - 25})" fill="${n.color}"><path fill-rule="evenodd" d="${ICON[n.icon]}"/></g>
       <text id="pf-v-${k}" class="val" x="${n.x}" y="${n.y + 17}">–</text>
       <text id="pf-l-${k}" class="sub" x="${lx}" y="${ly}" style="text-anchor:${anchor}"></text></g>`;
   }).join("");
-  $("#powerflow").innerHTML = `<svg viewBox="0 0 400 340" role="img" aria-label="Energiflöde">${lines}
+  $("#powerflow").innerHTML = `<svg viewBox="0 0 400 350" role="img" aria-label="Energiflöde">${lines}
     <circle class="pf-hub" cx="200" cy="165" r="22"/>
     <g transform="translate(189 154)" fill="var(--muted)"><path d="${ICON.bolt}"/></g>${nodes}</svg>`;
 }
@@ -287,6 +292,15 @@ function renderFlow(live) {
   text("#pf-l-batt", (soc === null ? "Batteri" : `Batteri · ${nf(soc)} %`) +
     (batt === null ? "" : batt > T ? " · urladdar" : batt < -T ? " · laddar" : ""));
   $("#pf-soc").setAttribute("stroke-dasharray", `${(ARC * Math.max(0, Math.min(100, soc || 0))) / 100} ${ARC}`);
+  const ev = state.status && state.status.ev;
+  $("#pf-g-car").style.display = ev ? "" : "none";
+  $("#pf-n-car").style.display = ev ? "" : "none";
+  if (ev) {
+    const ew = ev.power === null || ev.power === undefined ? null : ev.power;
+    setFlow("car", ew, true);
+    text("#pf-v-car", abs(ew));
+    text("#pf-l-car", "Elbil" + (ev.soc != null ? ` · ${nf(ev.soc)} %` : "") + (ev.paused ? " · pausad" : ""));
+  }
 }
 
 /* ---------------------------------------------------------------- KPI-kort */
@@ -319,7 +333,8 @@ function renderPeak(s) {
   const metric = pk.metric;
   const pct = limit > 0 && metric !== null ? Math.min(100, (Math.max(0, metric) / limit) * 100) : 0;
   const color = pct >= 100 ? "var(--danger)" : pct > 80 ? "var(--warn)" : "var(--accent)";
-  const what = pk.window === 0 ? "Effekt nu" : pk.window === 15 ? "Prognos denna kvart" : "Prognos denna timme";
+  const what = (pk.window === 0 ? "Effekt nu" : pk.window === 15 ? "Prognos denna kvart" : "Prognos denna timme") +
+    (s.ev ? " (utan elbil – den styrs separat)" : "");
   const top = (pk.month_top || []).map((t) => `${t.day.slice(8)}/${Number(t.day.slice(5, 7))}: ${fmtW(t.w)}`).join(" · ");
   let badge = `<span class="level normal">Av</span>`;
   if (pk.enabled && limit > 0) badge = pk.active ? `<span class="level active">Kapar topp</span>` : `<span class="level ok">Under gräns</span>`;
@@ -329,6 +344,25 @@ function renderPeak(s) {
     <div class="bar"><i style="width:${pct}%;background:${color}"></i></div>
     <div class="kpi-foot"><span>${what}</span><span>Husets behov ${fmtW(net)}</span></div>
     <div class="kpi-foot"><span>${top ? "Månadens toppar: " + top : "Inga toppar registrerade ännu denna månad"}</span></div>`;
+}
+
+function renderEv(s) {
+  const card = $("#evCard");
+  const ev = s.ev;
+  card.hidden = !ev;
+  if (!ev) return;
+  const a = ev.set_a ?? ev.desired_a;
+  let badge = `<span class="level normal">Ansluten ej</span>`;
+  if (ev.paused) badge = `<span class="level active">Pausad</span>`;
+  else if (ev.charging) badge = `<span class="level ok">Laddar</span>`;
+  else if (ev.power !== null) badge = `<span class="level normal">Laddar inte</span>`;
+  const pct = a ? Math.min(100, (a / ev.max_a) * 100) : 0;
+  card.innerHTML = `
+    <div class="kpi-top"><div class="kpi-title">${svgIcon("car")}Elbil</div>${badge}</div>
+    <div class="kpi-value">${ev.power === null ? "–" : fmtW(ev.power)}<small>${a ? "· " + (ev.paused ? "paus" : a + " A") : ""}</small></div>
+    <div class="bar"><i style="width:${ev.paused ? 0 : pct}%;background:var(--car)"></i></div>
+    <div class="kpi-foot"><span>${esc(ev.reason || "")}</span></div>
+    <div class="kpi-foot"><span>${ev.soc != null ? "Bilens laddnivå " + nf(ev.soc) + " %" : ""}</span><span>Max ${ev.max_a} A</span></div>`;
 }
 
 /* ---------------------------------------------------------------- diagram */

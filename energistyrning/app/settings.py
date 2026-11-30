@@ -132,6 +132,27 @@ SECTIONS = [
         ],
     },
     {
+        "id": "ev", "title": "Elbil", "icon": "car", "group": "strategy",
+        "description": "Laddboxens ström anpassas löpande så att huset + bilen håller sig under effektgränsen.",
+        "fields": [
+            _bool("ev_enabled", "Styr elbilsladdningen", False,
+                  "Kräver att laddboxens effekt och laddström är valda under Enheter."),
+            _show(_select("ev_phases", "Laddboxen laddar på", "3", [("3", "3 faser"), ("1", "1 fas")]), ev_enabled=True),
+            _show(_num("ev_voltage", "Spänning", 230, 200, 250, 1, "V"), ev_enabled=True),
+            _show(_num("ev_min_current", "Lägsta laddström", 6, 6, 16, 1, "A",
+                       "Bilar kan inte ladda under 6 A. Räcker inte utrymmet pausas laddningen."), ev_enabled=True),
+            _show(_num("ev_max_current", "Högsta laddström", 16, 6, 32, 1, "A",
+                       "Laddboxens/säkringens gräns."), ev_enabled=True),
+            _show(_select("ev_priority", "När både bil och hembatteri vill ladda från nät", "car",
+                          [("car", "Bilen först"), ("battery", "Hembatteriet först")]), ev_enabled=True),
+            _show(_bool("ev_hold_battery", "Använd inte hembatteriet till bilen", True,
+                        "Medan bilen laddar hålls hembatteriet (kräver scen för Håll batteri). Effekttoppar från huset kapas fortfarande."),
+                  ev_enabled=True),
+            _show(_num("ev_min_interval_s", "Minsta tid mellan höjningar av laddström", 30, 5, 600, 5, "s",
+                       "Sänkningar sker direkt. Höjningar mer sällan för att inte slita på laddboxen."), ev_enabled=True),
+        ],
+    },
+    {
         "id": "general", "title": "Allmänt", "icon": "cog", "group": "strategy",
         "fields": [
             _bool("dry_run", "Simuleringsläge", True,
@@ -195,6 +216,19 @@ SECTIONS = [
                     "Valfri – en input_boolean som speglar systemets på/av, så du kan styra det från automationer och dashboards."),
         ],
     },
+    {
+        "id": "ev_entities", "title": "Elbil", "icon": "car", "group": "entities",
+        "description": "go-e Charger (go-eCharger APIv2 Connect) och bilen (t.ex. Polestar).",
+        "fields": [
+            _entity("ent_ev_power", "Laddboxens effekt", POWER_SENSOR, "go-e: 'Power total' (sensor.goe_…_nrg_11)."),
+            _entity("ent_ev_current", "Laddström", NUMBER_DOMAINS, "go-e: 'Requested current' (number.goe_…_amp)."),
+            _entity("scene_ev_pause", "Pausa laddning", SCENE_DOMAINS,
+                    "Scen som stoppar laddningen, t.ex. go-e 'Force state' = Off. Utan den laddar bilen på lägsta ström istället för att pausa."),
+            _entity("scene_ev_resume", "Återuppta laddning", SCENE_DOMAINS,
+                    "Scen som tillåter laddning igen, t.ex. go-e 'Force state' = Neutral."),
+            _entity("ent_ev_soc", "Bilens laddnivå", POWER_SENSOR, "Valfri – Polestar: sensor.polestar_…_battery_charge_level."),
+        ],
+    },
 ]
 
 FIELDS = {f["key"]: f for s in SECTIONS for f in s["fields"]}
@@ -218,6 +252,14 @@ SUGGESTIONS = {
                          "input_number.set_sg_battery_forced_charge_discharge_power",
                          "number.battery_forced_charge_discharge_power"],
     "ent_discharge_power": ["input_number.set_sg_battery_max_discharge_power"],
+}
+
+
+# Mönster för entiteter vars namn innehåller ett serienummer (go-e, Polestar).
+SUGGEST_PATTERNS = {
+    "ent_ev_power": [r"^sensor\.goe_\w+_nrg_11$"],
+    "ent_ev_current": [r"^number\.goe_\w+_amp$"],
+    "ent_ev_soc": [r"^sensor\.polestar_\w*battery_charge_level$", r"^sensor\.polestar_\w*_soc$"],
 }
 
 
@@ -285,6 +327,8 @@ def validate(raw: dict, base: dict | None = None) -> tuple[dict, dict]:
         errors.setdefault("target_soc", "Laddmålet måste vara minst lika högt som effektreserven")
     if values["solar_target_soc"] > values["target_soc"] and values["solar_enabled"]:
         errors.setdefault("solar_target_soc", "Bör vara lägre än ordinarie laddmål")
+    if values["ev_min_current"] > values["ev_max_current"]:
+        errors.setdefault("ev_max_current", "Högsta laddström måste vara minst lika hög som lägsta")
     if values["sell_enabled"] and values["sell_min_soc"] < values["min_soc"]:
         errors.setdefault("sell_min_soc", "Kan inte vara lägre än batteriets lägsta nivå")
     return values, errors

@@ -10,9 +10,11 @@ from aiohttp import web
 from . import strategy as st
 from .controller import Controller
 from .ha_client import HAClient, HAError
-from .settings import SECTIONS, SUGGESTIONS, SettingsStore
+import re
 
-VERSION = "1.1.1"
+from .settings import SECTIONS, SUGGEST_PATTERNS, SUGGESTIONS, SettingsStore
+
+VERSION = "1.2.0"
 WEB_DIR = os.path.join(os.path.dirname(__file__), "web")
 INGRESS_IPS = {"172.30.32.2", "127.0.0.1", "::1"}
 
@@ -100,6 +102,12 @@ async def post_suggest(request):
         hit = next((c for c in candidates if c in existing), None)
         if hit:
             found[key] = hit
+    for key, patterns in SUGGEST_PATTERNS.items():
+        for pat in patterns:
+            hit = sorted(e for e in existing if e and re.match(pat, e))
+            if hit:
+                found[key] = hit[0]
+                break
     solar = found.get("ent_solar_tomorrow") or found.get("ent_solar_today") or ""
     if solar.startswith("sensor.solcast"):
         found["solar_source"] = "solcast"

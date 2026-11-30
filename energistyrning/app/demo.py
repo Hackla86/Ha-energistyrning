@@ -27,6 +27,12 @@ DEMO_SETTINGS = {
     "scene_hold": "scene.batteri_vila",
     "scene_disabled": "scene.batteri_sjalvforbrukning",
     "ent_charge_power": "input_number.set_sg_forced_charge_discharge_power",
+    "ev_enabled": True,
+    "ent_ev_power": "sensor.goe_123456_nrg_11",
+    "ent_ev_current": "number.goe_123456_amp",
+    "ent_ev_soc": "sensor.polestar_2_battery_charge_level",
+    "scene_ev_pause": "scene.bil_pausa_laddning",
+    "scene_ev_resume": "scene.bil_tillat_laddning",
 }
 
 
@@ -53,6 +59,10 @@ class FakeHA:
         self.charge_power = 3000.0
         self.soc = 46.0
         self.enable = "on"
+        self.ev_amp = 16.0
+        self.ev_paused = False
+        self.car_soc = 38.0
+        self._ev = 0.0
         self._last = datetime.now(timezone.utc)
 
     def _prices(self):
@@ -80,6 +90,9 @@ class FakeHA:
         pv = max(0.0, 900 * math.sin(math.pi * (h - 8.5) / 7)) if 8.5 < h < 15.5 else 0.0
         load = 1400 + 900 * math.exp(-((h - 18) ** 2) / 4) + 600 * math.exp(-((h - 7.5) ** 2) / 1.5)
         load += random.uniform(-150, 150) + 1600 * (int(now.timestamp() / 60) % 11 == 0)
+        ev = 0.0 if self.ev_paused or self.car_soc >= 80 else self.ev_amp * 230 * 3
+        self.car_soc = min(80.0, self.car_soc + ev * dt / 3600 / 78000 * 100)
+        load += ev
         if self.scene.endswith("ladda_fran_nat"):
             batt = -self.charge_power
         elif self.scene.endswith("vila"):
@@ -88,6 +101,7 @@ class FakeHA:
             batt = min(5000.0, load - pv) if self.soc > 10 else 0.0
         self.soc = min(100.0, max(5.0, self.soc - batt * dt / 3600 / 9600 * 100))
         grid = load - pv - batt
+        self._ev = ev
         self._cache = (now, (pv, load, batt, grid))
         return pv, load, batt, grid
 
@@ -127,6 +141,12 @@ class FakeHA:
             self._st("input_number.set_sg_forced_charge_discharge_power", self.charge_power, "W",
                      name="Forced charge/discharge power", min=0, max=5000, step=10),
             self._st("input_boolean.energistyrning", self.enable, name="Energistyrning på/av"),
+            self._st("sensor.goe_123456_nrg_11", round(self._ev), "W", name="go-e Power total"),
+            self._st("number.goe_123456_amp", self.ev_amp, "A", name="go-e Requested current", min=6, max=16, step=1),
+            self._st("sensor.goe_123456_car_value", "Charging", name="go-e Car state"),
+            self._st("sensor.polestar_2_battery_charge_level", round(self.car_soc), "%", name="Polestar 2 Battery charge level"),
+            self._st("scene.bil_pausa_laddning", "2025-11-30T22:00:00", name="Bil – pausa laddning"),
+            self._st("scene.bil_tillat_laddning", "2025-11-30T22:00:00", name="Bil – tillåt laddning"),
         ]
 
     async def get_config(self):
@@ -141,7 +161,14 @@ class FakeHA:
     async def call_service(self, domain, service, data, return_response=False):
         eid = data.get("entity_id", "")
         if service == "turn_on" and domain == "scene":
-            self.scene = eid
+            if eid == "scene.bil_pausa_laddning":
+                self.ev_paused = True
+            elif eid == "scene.bil_tillat_laddning":
+                self.ev_paused = False
+            else:
+                self.scene = eid
+        elif service == "set_value" and eid.startswith("number.goe"):
+            self.ev_amp = float(data["value"])
         elif service == "set_value":
             self.charge_power = float(data["value"])
         elif domain == "input_boolean":

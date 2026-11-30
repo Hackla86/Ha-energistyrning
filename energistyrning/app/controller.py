@@ -68,6 +68,10 @@ class Controller:
         self.last_discharge_w: int | None = None
         self.pending: str | None = None
         self.decision: st.Decision | None = None
+        self.ev: st.EVDecision | None = None
+        self.ev_set_a: int | None = None
+        self.ev_paused: bool | None = None  # None = okänt (efter omstart) – första beslutet verkställs alltid
+        self._ev_last_write = 0.0
 
         self._slots: list[st.Slot] = []
         self._price_unit = ""
@@ -78,6 +82,7 @@ class Controller:
         self._last_published = None
         self._last_save = 0.0
         self._solar: dict = {}
+        self._ev_soc_state = None
         self.status: dict = {"ready": False}
 
     # ------------------------------------------------------------ persistens
@@ -138,7 +143,7 @@ class Controller:
         s = self.settings.values
         keys = ["ent_soc", "ent_grid", "ent_grid_export", "ent_battery", "ent_battery_charge",
                 "ent_pv", "ent_load", "ent_solar_today", "ent_solar_tomorrow", "ent_enable",
-                "ent_charge_power", "ent_discharge_power"]
+                "ent_charge_power", "ent_discharge_power", "ent_ev_power", "ent_ev_current", "ent_ev_soc"]
         ids = {k: s[k] for k in keys if s.get(k)}
 
         async def one(eid):
@@ -174,7 +179,8 @@ class Controller:
         load = _num_state(states.get("ent_load"), "power") if s["ent_load"] else None
         if load is None and grid is not None and batt is not None:
             load = max(0.0, grid + batt + (pv or 0.0))
-        return st.Live(soc=soc, grid_w=grid, battery_w=batt, pv_w=pv, load_w=load)
+        ev = _num_state(states.get("ent_ev_power"), "power") if s["ent_ev_power"] else None
+        return st.Live(soc=soc, grid_w=grid, battery_w=batt, pv_w=pv, load_w=load, ev_w=ev)
 
     async def _refresh_prices(self, now: datetime, force: bool = False) -> None:
         s = self.settings.values
@@ -280,6 +286,7 @@ class Controller:
                 await self._set_enabled_internal(ext == "on", source="Home Assistant")
 
         live = self._build_live(states)
+        self._ev_soc_state = states.get("ent_ev_soc")
         await self._refresh_prices(now)
         if self._price_error:
             warnings.append("Elpris: " + self._price_error)
@@ -295,6 +302,12 @@ class Controller:
         self.tracker.add(local, live.grid_w, window or 60)
         limit = st.peak_limit_at(local, s)
         net = live.net_demand
+        ev_on = bool(s["ev_enabled"] and s["ent_ev_current"])
+        if ev_on and net is not None and live.ev_w is not None:
+            # Bilen regleras själv – hembatteriet ska bara kapa husets toppar.
+            net -= live.ev_w
+            if live.ev_charging and not s["scene_ev_pause"]:
+                net += int(s["ev_min_current"]) * st.ev_watts_per_amp(s)  # kan inte gå under lägsta ström
         metric = net if window == 0 else self.tracker.projected_w(local, window, net)
         peak_active = self.peak.update(now, metric, limit, float(s["peak_hysteresis_w"]), float(s["peak_hold_s"]))
 
@@ -324,6 +337,16 @@ class Controller:
             await self._apply(decision, now, states)
         elif not self.enabled:
             self.pending = None
+
+        # Elbil
+        self.ev = None
+        if s["ev_enabled"]:
+            if not s["ent_ev_current"] or not s["ent_ev_power"]:
+                warnings.append("Elbil: välj laddboxens effekt och laddström under Enheter.")
+            else:
+                self.ev = st.ev_decide(local, live, s, decision, was_paused=bool(self.ev_paused))
+                if self.enabled and not errors:
+                    await self._apply_ev(self.ev, states)
 
         await self._publish(now)
         if _time.monotonic() - self._last_save > 300:
@@ -421,6 +444,53 @@ class Controller:
                     self.save_state()
                 self.last_activation = now
 
+    async def _apply_ev(self, d: st.EVDecision, states: dict) -> None:
+        s = self.settings.values
+        prefix = "[Simulering] " if s["dry_run"] else ""
+        if d.paused != self.ev_paused:
+            scene = s["scene_ev_pause"] if d.paused else s["scene_ev_resume"]
+            ok = True
+            if scene and not s["dry_run"]:
+                try:
+                    await self.ha.call_service(scene.split(".")[0], "turn_on", {"entity_id": scene})
+                except HAError as err:
+                    ok = False
+                    self.add_log(f"Kunde inte aktivera {scene}: {err}", "error")
+            if ok:
+                quiet = self.ev_paused is None and not d.paused  # Start efter omstart – ingen logg
+                self.ev_paused = d.paused
+                what = "pausad" if d.paused else "återupptagen"
+                tail = "" if scene or not d.paused else " (ingen paus-scen vald – laddar på lägsta ström)"
+                if not quiet:
+                    self.add_log(f"{prefix}Elbilsladdning {what} – {d.reason}{tail}", "peak" if d.paused else "info")
+        now = _time.monotonic()
+        last = self.ev_set_a
+        lower = last is None or d.current_a < last
+        raise_ok = last is not None and d.current_a > last and now - self._ev_last_write >= s["ev_min_interval_s"]
+        if lower or raise_ok:
+            if await self._set_number(s["ent_ev_current"], d.current_a, states.get("ent_ev_current")):
+                if last is not None:
+                    self.add_log(f"{prefix}Elbil: laddström {last} → {d.current_a} A – {d.reason}")
+                self.ev_set_a = d.current_a
+                self._ev_last_write = now
+
+    async def _restore_ev(self) -> None:
+        """När systemet stängs av får bilen ladda som vanligt igen."""
+        s = self.settings.values
+        if not s["ev_enabled"] or s["dry_run"] or not s["ent_ev_current"]:
+            return
+        try:
+            if s["scene_ev_resume"] and self.ev_paused:
+                await self.ha.call_service(s["scene_ev_resume"].split(".")[0], "turn_on",
+                                           {"entity_id": s["scene_ev_resume"]})
+            state = await self.ha.get_state(s["ent_ev_current"])
+            await self._set_number(s["ent_ev_current"], int(s["ev_max_current"]), state)
+            self.add_log(f"Elbil: laddström återställd till {s['ev_max_current']} A")
+        except HAError as err:
+            self.add_log(f"Kunde inte återställa laddboxen: {err}", "error")
+        self.ev_paused = None
+        self.ev_set_a = None
+
     # ------------------------------------------------------------ kommandon från GUI
     async def _set_enabled_internal(self, enabled: bool, source: str) -> None:
         if enabled == self.enabled:
@@ -436,6 +506,7 @@ class Controller:
             self.add_log(f"Systemet aktiverat ({source})")
         else:
             self.add_log(f"Systemet inaktiverat ({source})")
+            await self._restore_ev()
             if s["scene_disabled"] and not s["dry_run"]:
                 eid = s["scene_disabled"]
                 try:
@@ -529,6 +600,17 @@ class Controller:
             "live": {"soc": live.soc, "grid": live.grid_w, "battery": live.battery_w,
                      "pv": live.pv_w, "load": live.load_w, "net": live.net_demand},
             "target_soc": plan.target_soc,
+            "ev": None if not s["ev_enabled"] else {
+                "power": live.ev_w,
+                "charging": live.ev_charging,
+                "set_a": self.ev_set_a,
+                "desired_a": self.ev.current_a if self.ev else None,
+                "paused": self.ev.paused if self.ev else False,
+                "reason": self.ev.reason if self.ev else "Välj laddbox under Enheter",
+                "available_w": self.ev.available_w if self.ev else None,
+                "min_a": s["ev_min_current"], "max_a": s["ev_max_current"],
+                "soc": _num_state(self._ev_soc_state),
+            },
             "solar": self._solar,
             "target_note": target_note,
             "price": {

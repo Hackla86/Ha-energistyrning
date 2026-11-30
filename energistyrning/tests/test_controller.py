@@ -56,7 +56,7 @@ def test_enabled_activates_scene_once(tmp_path):
         await ctl.cycle()
         await ctl.cycle()
     run(go())
-    scenes = [c for c in ha.calls if c[0] == "scene"]
+    scenes = [c for c in ha.calls if c[0] == "scene" and "batteri" in c[2]["entity_id"]]
     assert len(scenes) == 1
     expected = {st.CHARGE: "scene.batteri_ladda_fran_nat", st.SELF: "scene.batteri_sjalvforbrukning",
                 st.HOLD: "scene.batteri_vila"}[ctl.applied_mode]
@@ -146,3 +146,31 @@ def test_auto_without_any_prices_gives_clear_error(tmp_path):
     ha, ctl = make(tmp_path, price_source="auto", ent_price="sensor.load_power")
     run(ctl.cycle())
     assert not ctl._slots and "prislista" in ctl._price_error
+
+
+# ------------------------------------------------------------------ elbil
+
+def test_ev_current_follows_peak_limit(tmp_path):
+    ha, ctl = make(tmp_path, dry_run=False, peak_limit_day_w=11000, peak_limit_night_w=11000)
+    ctl.enabled = True
+    run(ctl.cycle())
+    amps = [c for c in ha.calls if c[1] == "set_value" and c[2]["entity_id"].startswith("number.goe")]
+    assert amps, "laddströmmen ska sättas"
+    assert 6 <= amps[-1][2]["value"] <= 16
+
+
+def test_ev_restored_when_disabled(tmp_path):
+    ha, ctl = make(tmp_path, dry_run=False)
+    ctl.enabled = True
+    ctl.ev_paused = True
+    run(ctl.set_enabled(False))
+    assert ("scene", "turn_on", {"entity_id": "scene.bil_tillat_laddning"}) in ha.calls
+    assert any(c[2].get("value") == 16 for c in ha.calls if c[1] == "set_value")
+
+
+def test_ev_dry_run_never_touches_charger(tmp_path):
+    ha, ctl = make(tmp_path, dry_run=True)
+    ctl.enabled = True
+    run(ctl.cycle())
+    assert not [c for c in ha.calls if "goe" in str(c) or "bil_" in str(c)]
+    assert ctl.status["ev"]["desired_a"] is not None

@@ -59,6 +59,23 @@ scene:
 
 Kontrollera de exakta namnen och alternativen i *din* mkaiser-version (Utvecklarverktyg → Tillstånd).
 
+## Elbil (go-e Charger)
+
+Slå på under **Strategi → Elbil** och välj entiteter under **Enheter → Elbil** (knappen *Hitta …* hittar go-e och Polestar):
+
+- **Laddboxens effekt**: `sensor.goe_<serienr>_nrg_11` (Power total)
+- **Laddström**: `number.goe_<serienr>_amp` (Requested current)
+- **Pausa / Återuppta**: två scener du skapar själv i HA. Använd go-e-entiteten *Force state*
+  (`select.goe_<serienr>_frc`). Pausa = *Off*, Återuppta = *Neutral*. Välj värdena i scen-redigeraren,
+  så stämmer de exakta texterna.
+
+Så fungerar det:
+- Laddströmmen sätts till `(effektgräns − husets förbrukning utan bil − marginal) / (230 V × faser)`,
+  avrundat nedåt och begränsat till lägsta och högsta ström. Sänkningar sker direkt, höjningar högst var 30:e sekund.
+- Räcker utrymmet inte till 6 A pausas laddningen. Den startar igen när det finns minst 1 A extra marginal.
+- Medan bilen laddar hålls hembatteriet, så att det sparas till dyra timmar. Husets egna effekttoppar kapas ändå.
+- När systemet stängs av återställs laddströmmen till max och laddningen återupptas.
+
 ## Status i Home Assistant
 
 Tillägget publicerar `sensor.energistyrning_lage` med aktuellt läge och orsak (attribut `reason`).
