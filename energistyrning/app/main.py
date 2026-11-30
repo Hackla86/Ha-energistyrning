@@ -12,7 +12,7 @@ from .controller import Controller
 from .ha_client import HAClient, HAError
 from .settings import SECTIONS, SUGGESTIONS, SettingsStore
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 WEB_DIR = os.path.join(os.path.dirname(__file__), "web")
 INGRESS_IPS = {"172.30.32.2", "127.0.0.1", "::1"}
 

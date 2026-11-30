@@ -51,8 +51,8 @@ class HAClient:
                 if resp.status == 404:
                     return None
                 if resp.status >= 400:
-                    text = await resp.text()
-                    raise HAError(f"{method} {path}: HTTP {resp.status} {text[:200]}")
+                    text = (await resp.text()).strip()
+                    raise HAError(f"HTTP {resp.status} från {path.split('?')[0]}" + (f": {text[:200]}" if text else ""))
                 if resp.content_type == "application/json":
                     return await resp.json()
                 return await resp.text()

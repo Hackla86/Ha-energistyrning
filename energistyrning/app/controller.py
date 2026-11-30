@@ -191,13 +191,28 @@ class Controller:
                 raise HAError(f"{s['ent_price']} finns inte")
             attrs = state.get("attributes") or {}
             self._price_unit = attrs.get("unit_of_measurement") or attrs.get("unit") or ""
-            if s["price_source"] == "nordpool_official":
-                slots = await self._nordpool_official(now)
-            else:
-                slots = parse_price_attributes(attrs, now, self.tz)
+            src = s["price_source"]
+            note = ""
+            slots = parse_price_attributes(attrs, now, self.tz) if src in ("auto", "attributes") else []
+            if not slots and src in ("auto", "nordpool_official"):
+                try:
+                    slots = await self._nordpool_official(now)
+                except HAError as err:
+                    if src == "auto":
+                        raise HAError(f"Sensorn {s['ent_price']} har ingen prislista i sina attribut och "
+                                      f"Nord Pool-tjänsten svarade inte ({err}). Välj en Nordpool-sensor "
+                                      "som har prislista (t.ex. Nordpool från HACS).") from err
+                    slots = parse_price_attributes(attrs, now, self.tz)
+                    if not slots:
+                        raise HAError(
+                            f"Nord Pool-tjänsten svarade med fel ({err}). Vanligaste orsaken: sensorn kommer från "
+                            "Nordpool (HACS) och inte den officiella integrationen – välj källa 'Automatiskt' "
+                            "under Enheter.") from err
+                    note = ("Nord Pool-tjänsten svarade med fel, så prislistan i sensorns attribut används. "
+                            "Välj källa 'Automatiskt' under Enheter så försvinner meddelandet.")
             if not slots:
-                raise HAError("Hittade ingen prislista – kontrollera sensor och källa")
-            self._slots, self._price_error = slots, ""
+                raise HAError("Hittade ingen prislista i sensorns attribut – kontrollera att rätt elpris-sensor är vald")
+            self._slots, self._price_error = slots, note
         except HAError as err:
             self._price_error = str(err)
             if not covered:

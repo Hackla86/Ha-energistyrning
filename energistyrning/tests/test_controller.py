@@ -127,3 +127,22 @@ def test_state_persists(tmp_path):
     run(ctl.set_enabled(True))
     _, ctl2 = make(tmp_path)
     assert ctl2.enabled
+
+
+def test_price_source_auto_uses_attributes(tmp_path):
+    ha, ctl = make(tmp_path, price_source="auto")
+    run(ctl.cycle())
+    assert ctl._slots and not ctl._price_error
+
+
+def test_official_source_falls_back_to_attributes(tmp_path):
+    # FakeHA har ingen Nord Pool-tjänst (ws_command ger None) men sensorn har prislista
+    ha, ctl = make(tmp_path, price_source="nordpool_official")
+    run(ctl.cycle())
+    assert ctl._slots and "Automatiskt" in ctl._price_error
+
+
+def test_auto_without_any_prices_gives_clear_error(tmp_path):
+    ha, ctl = make(tmp_path, price_source="auto", ent_price="sensor.load_power")
+    run(ctl.cycle())
+    assert not ctl._slots and "prislista" in ctl._price_error
