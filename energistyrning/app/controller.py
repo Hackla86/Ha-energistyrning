@@ -143,7 +143,7 @@ class Controller:
         s = self.settings.values
         keys = ["ent_soc", "ent_grid", "ent_grid_export", "ent_battery", "ent_battery_charge",
                 "ent_pv", "ent_load", "ent_solar_today", "ent_solar_tomorrow", "ent_enable",
-                "ent_charge_power", "ent_discharge_power", "ent_ev_power", "ent_ev_current", "ent_ev_soc"]
+                "ent_charge_power", "ent_discharge_power", "ent_ev_power", "ent_ev_current", "ent_ev_soc", "ent_ev_control"]
         ids = {k: s[k] for k in keys if s.get(k)}
 
         async def one(eid):
@@ -306,7 +306,7 @@ class Controller:
         if ev_on and net is not None and live.ev_w is not None:
             # Bilen regleras själv – hembatteriet ska bara kapa husets toppar.
             net -= live.ev_w
-            if live.ev_charging and not s["scene_ev_pause"]:
+            if live.ev_charging and not self._ev_can_pause():
                 net += int(s["ev_min_current"]) * st.ev_watts_per_amp(s)  # kan inte gå under lägsta ström
         metric = net if window == 0 else self.tracker.projected_w(local, window, net)
         peak_active = self.peak.update(now, metric, limit, float(s["peak_hysteresis_w"]), float(s["peak_hold_s"]))
@@ -448,19 +448,19 @@ class Controller:
         s = self.settings.values
         prefix = "[Simulering] " if s["dry_run"] else ""
         if d.paused != self.ev_paused:
-            scene = s["scene_ev_pause"] if d.paused else s["scene_ev_resume"]
+            can = self._ev_can_pause()
             ok = True
-            if scene and not s["dry_run"]:
+            if can and not s["dry_run"]:
                 try:
-                    await self.ha.call_service(scene.split(".")[0], "turn_on", {"entity_id": scene})
+                    await self._ev_set_paused(d.paused)
                 except HAError as err:
                     ok = False
-                    self.add_log(f"Kunde inte aktivera {scene}: {err}", "error")
+                    self.add_log(f"Kunde inte {'pausa' if d.paused else 'starta'} laddboxen: {err}", "error")
             if ok:
                 quiet = self.ev_paused is None and not d.paused  # Start efter omstart – ingen logg
                 self.ev_paused = d.paused
                 what = "pausad" if d.paused else "återupptagen"
-                tail = "" if scene or not d.paused else " (ingen paus-scen vald – laddar på lägsta ström)"
+                tail = "" if can or not d.paused else " (ingen start/stopp vald – laddar på lägsta ström)"
                 if not quiet:
                     self.add_log(f"{prefix}Elbilsladdning {what} – {d.reason}{tail}", "peak" if d.paused else "info")
         now = _time.monotonic()
@@ -474,15 +474,38 @@ class Controller:
                 self.ev_set_a = d.current_a
                 self._ev_last_write = now
 
+    def _ev_can_pause(self) -> bool:
+        s = self.settings.values
+        ctl = s["ent_ev_control"]
+        if ctl:
+            if ctl.split(".")[0] in ("select", "input_select"):
+                return bool(s["ev_pause_option"] and s["ev_resume_option"])
+            return True
+        return bool(s["scene_ev_pause"] and s["scene_ev_resume"])
+
+    async def _ev_set_paused(self, paused: bool) -> None:
+        """Pausa/tillåt laddning: direkt via select/brytare, annars via scener."""
+        s = self.settings.values
+        ctl = s["ent_ev_control"]
+        if ctl:
+            domain = ctl.split(".")[0]
+            if domain in ("select", "input_select"):
+                option = s["ev_pause_option"] if paused else s["ev_resume_option"]
+                await self.ha.call_service(domain, "select_option", {"entity_id": ctl, "option": option})
+            else:
+                await self.ha.call_service(domain, "turn_off" if paused else "turn_on", {"entity_id": ctl})
+            return
+        scene = s["scene_ev_pause"] if paused else s["scene_ev_resume"]
+        await self.ha.call_service(scene.split(".")[0], "turn_on", {"entity_id": scene})
+
     async def _restore_ev(self) -> None:
         """När systemet stängs av får bilen ladda som vanligt igen."""
         s = self.settings.values
         if not s["ev_enabled"] or s["dry_run"] or not s["ent_ev_current"]:
             return
         try:
-            if s["scene_ev_resume"] and self.ev_paused:
-                await self.ha.call_service(s["scene_ev_resume"].split(".")[0], "turn_on",
-                                           {"entity_id": s["scene_ev_resume"]})
+            if self.ev_paused and self._ev_can_pause():
+                await self._ev_set_paused(False)
             state = await self.ha.get_state(s["ent_ev_current"])
             await self._set_number(s["ent_ev_current"], int(s["ev_max_current"]), state)
             self.add_log(f"Elbil: laddström återställd till {s['ev_max_current']} A")
@@ -600,13 +623,16 @@ class Controller:
             "live": {"soc": live.soc, "grid": live.grid_w, "battery": live.battery_w,
                      "pv": live.pv_w, "load": live.load_w, "net": live.net_demand},
             "target_soc": plan.target_soc,
-            "ev": None if not s["ev_enabled"] else {
+            "ev": None if not (s["ev_enabled"] or s["ent_ev_power"]) else {
+                "enabled": bool(s["ev_enabled"]),
                 "power": live.ev_w,
                 "charging": live.ev_charging,
                 "set_a": self.ev_set_a,
                 "desired_a": self.ev.current_a if self.ev else None,
                 "paused": self.ev.paused if self.ev else False,
-                "reason": self.ev.reason if self.ev else "Välj laddbox under Enheter",
+                "reason": self.ev.reason if self.ev else (
+                    "Styrning avstängd – slå på under Strategi → Elbil" if not s["ev_enabled"]
+                    else "Välj laddbox under Enheter"),
                 "available_w": self.ev.available_w if self.ev else None,
                 "min_a": s["ev_min_current"], "max_a": s["ev_max_current"],
                 "soc": _num_state(self._ev_soc_state),

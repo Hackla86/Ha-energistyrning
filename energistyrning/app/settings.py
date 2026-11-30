@@ -18,6 +18,7 @@ POWER_SENSOR = ["sensor"]
 SCENE_DOMAINS = ["scene", "script"]
 NUMBER_DOMAINS = ["number", "input_number"]
 BOOL_DOMAINS = ["input_boolean"]
+EV_CONTROL_DOMAINS = ["select", "input_select", "switch", "input_boolean"]
 
 
 def _num(key, label, default, mn, mx, step=1, unit="", help=""):
@@ -39,8 +40,19 @@ def _entity(key, label, domains, help="", required=False):
             "domains": domains, "help": help, "required": required}
 
 
+def _option(key, label, source, help=""):
+    """Ett av alternativen hos en annan vald entitet (t.ex. en select)."""
+    return {"key": key, "type": "option", "label": label, "default": "", "source": source, "help": help}
+
+
 def _time(key, label, default, help=""):
     return {"key": key, "type": "time", "label": label, "default": default, "help": help}
+
+
+def _show_if_select(field):
+    """Visa bara när den valda källentiteten är en select/input_select (styrs i GUI:t)."""
+    field["show_if_domain"] = {"key": field["source"], "domains": ["select", "input_select"]}
+    return field
 
 
 def _show(field, **cond):
@@ -222,10 +234,15 @@ SECTIONS = [
         "fields": [
             _entity("ent_ev_power", "Laddboxens effekt", POWER_SENSOR, "go-e: 'Power total' (sensor.goe_…_nrg_11)."),
             _entity("ent_ev_current", "Laddström", NUMBER_DOMAINS, "go-e: 'Requested current' (number.goe_…_amp)."),
-            _entity("scene_ev_pause", "Pausa laddning", SCENE_DOMAINS,
-                    "Scen som stoppar laddningen, t.ex. go-e 'Force state' = Off. Utan den laddar bilen på lägsta ström istället för att pausa."),
-            _entity("scene_ev_resume", "Återuppta laddning", SCENE_DOMAINS,
-                    "Scen som tillåter laddning igen, t.ex. go-e 'Force state' = Neutral."),
+            _entity("ent_ev_control", "Start/stopp av laddning", EV_CONTROL_DOMAINS,
+                    "go-e: 'Force state' (select.goe_…_frc). Går även med en brytare (switch/input_boolean)."),
+            _show_if_select(_option("ev_pause_option", "…värde för PAUSA", "ent_ev_control",
+                                    "go-e: oftast 'Off'.")),
+            _show_if_select(_option("ev_resume_option", "…värde för TILLÅT laddning", "ent_ev_control",
+                                    "go-e: oftast 'Neutral' (laddboxen bestämmer själv).")),
+            _entity("scene_ev_pause", "Alternativ: scen för att pausa", SCENE_DOMAINS,
+                    "Behövs bara om du inte valt start/stopp ovan."),
+            _entity("scene_ev_resume", "Alternativ: scen för att tillåta laddning", SCENE_DOMAINS),
             _entity("ent_ev_soc", "Bilens laddnivå", POWER_SENSOR, "Valfri – Polestar: sensor.polestar_…_battery_charge_level."),
         ],
     },
@@ -257,8 +274,9 @@ SUGGESTIONS = {
 
 # Mönster för entiteter vars namn innehåller ett serienummer (go-e, Polestar).
 SUGGEST_PATTERNS = {
-    "ent_ev_power": [r"^sensor\.goe_\w+_nrg_11$"],
+    "ent_ev_power": [r"^sensor\.goe_\w+_nrg_11$", r"^sensor\.goe_\w+_power\w*$"],
     "ent_ev_current": [r"^number\.goe_\w+_amp$"],
+    "ent_ev_control": [r"^select\.goe_\w+_frc$"],
     "ent_ev_soc": [r"^sensor\.polestar_\w*battery_charge_level$", r"^sensor\.polestar_\w*_soc$"],
 }
 
@@ -311,6 +329,11 @@ def validate(raw: dict, base: dict | None = None) -> tuple[dict, dict]:
                     raise ValueError("Ogiltigt entitets-id")
                 if v and v.split(".")[0] not in field["domains"]:
                     raise ValueError("Fel typ av entitet – tillåtet: " + ", ".join(field["domains"]))
+                values[key] = v
+            elif t == "option":
+                v = str(v or "").strip()
+                if len(v) > 200:
+                    raise ValueError("För långt värde")
                 values[key] = v
             elif t == "time":
                 v = str(v).strip()

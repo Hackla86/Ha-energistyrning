@@ -353,7 +353,8 @@ function renderEv(s) {
   if (!ev) return;
   const a = ev.set_a ?? ev.desired_a;
   let badge = `<span class="level normal">Ansluten ej</span>`;
-  if (ev.paused) badge = `<span class="level active">Pausad</span>`;
+  if (!ev.enabled) badge = `<span class="level normal">Ej styrd</span>`;
+  else if (ev.paused) badge = `<span class="level active">Pausad</span>`;
   else if (ev.charging) badge = `<span class="level ok">Laddar</span>`;
   else if (ev.power !== null) badge = `<span class="level normal">Laddar inte</span>`;
   const pct = a ? Math.min(100, (a / ev.max_a) * 100) : 0;
@@ -474,6 +475,10 @@ function updateSavebar() {
   $("#savebar").classList.toggle("show", isDirty());
 }
 function visible(f) {
+  if (f.show_if_domain) {
+    const src = state.draft[f.show_if_domain.key] || "";
+    if (!f.show_if_domain.domains.includes(src.split(".")[0])) return false;
+  }
   return Object.entries(f.show_if || {}).every(([k, v]) => state.draft[k] === v);
 }
 
@@ -506,6 +511,15 @@ function renderField(f) {
     control = `<label class="switch"><input type="checkbox" id="f_${f.key}" data-key="${f.key}" ${v ? "checked" : ""}><span class="slider"></span></label>`;
   } else if (f.type === "select") {
     control = `<select id="f_${f.key}" data-key="${f.key}">${f.options.map((o) => `<option value="${esc(o.value)}" ${o.value === v ? "selected" : ""}>${esc(o.label)}</option>`).join("")}</select>`;
+  } else if (f.type === "option") {
+    const src = state.draft[f.source];
+    const e = src ? entityInfo(src) : null;
+    const opts = [...((e && e.options) || [])];
+    if (v && !opts.includes(v)) opts.push(v);
+    const hint = !state.entities ? "Hämtar…" : opts.length ? "Välj…" : "Inga alternativ hittades";
+    control = `<select id="f_${f.key}" data-key="${f.key}"><option value="">${hint}</option>${opts.map((o) =>
+      `<option value="${esc(o)}" ${o === v ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
+    if (!state.entities && !loadEntities.busy) { loadEntities.busy = true; loadEntities().finally(() => (loadEntities.busy = false)); }
   } else if (f.type === "time") {
     control = `<input type="time" id="f_${f.key}" data-key="${f.key}" value="${esc(v)}">`;
   } else if (f.type === "entity") {

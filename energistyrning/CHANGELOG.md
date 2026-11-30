@@ -1,5 +1,10 @@
 # Ändringslogg
 
+## 1.2.1
+- Laddboxen kan pausas/startas direkt via go-e "Force state" (select) eller en brytare – scener behövs inte längre.
+- Värdena för paus/tillåt väljs i en lista med laddboxens egna alternativ.
+- Elbilen visas i energiflödet så fort laddboxens effekt-sensor är vald, även om styrningen är avstängd.
+
 ## 1.2.0
 - Ny modul **Elbil** (go-e Charger): laddströmmen anpassas löpande så att huset + bilen håller sig under effektgränsen, med paus/återupptagning via scener.
 - Hembatteriet hålls medan bilen laddar (valbart), så att det inte töms i bilen.

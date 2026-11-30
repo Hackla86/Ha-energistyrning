@@ -164,7 +164,7 @@ def test_ev_restored_when_disabled(tmp_path):
     ctl.enabled = True
     ctl.ev_paused = True
     run(ctl.set_enabled(False))
-    assert ("scene", "turn_on", {"entity_id": "scene.bil_tillat_laddning"}) in ha.calls
+    assert ("select", "select_option", {"entity_id": "select.goe_123456_frc", "option": "Neutral"}) in ha.calls
     assert any(c[2].get("value") == 16 for c in ha.calls if c[1] == "set_value")
 
 
@@ -174,3 +174,26 @@ def test_ev_dry_run_never_touches_charger(tmp_path):
     run(ctl.cycle())
     assert not [c for c in ha.calls if "goe" in str(c) or "bil_" in str(c)]
     assert ctl.status["ev"]["desired_a"] is not None
+
+
+
+def test_ev_pause_via_select(tmp_path):
+    ha, ctl = make(tmp_path, dry_run=False, ev_enabled=True, peak_limit_day_w=3000, peak_limit_night_w=3000)
+    ctl.enabled = True
+    run(ctl._apply_ev(st.EVDecision(6, True, "test"), {}))
+    assert ("select", "select_option", {"entity_id": "select.goe_123456_frc", "option": "Off"}) in ha.calls
+    run(ctl._apply_ev(st.EVDecision(8, False, "test"), {}))
+    assert ("select", "select_option", {"entity_id": "select.goe_123456_frc", "option": "Neutral"}) in ha.calls
+
+
+def test_ev_pause_via_switch(tmp_path):
+    ha, ctl = make(tmp_path, dry_run=False, ent_ev_control="input_boolean.energistyrning")
+    run(ctl._apply_ev(st.EVDecision(6, True, "test"), {}))
+    assert ("input_boolean", "turn_off", {"entity_id": "input_boolean.energistyrning"}) in ha.calls
+
+
+def test_car_shown_without_control(tmp_path):
+    ha, ctl = make(tmp_path, ev_enabled=False)
+    run(ctl.cycle())
+    assert ctl.status["ev"]["enabled"] is False and ctl.status["ev"]["power"] is not None
+    assert not [c for c in ha.calls if "goe" in str(c)]

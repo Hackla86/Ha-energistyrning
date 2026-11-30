@@ -31,8 +31,9 @@ DEMO_SETTINGS = {
     "ent_ev_power": "sensor.goe_123456_nrg_11",
     "ent_ev_current": "number.goe_123456_amp",
     "ent_ev_soc": "sensor.polestar_2_battery_charge_level",
-    "scene_ev_pause": "scene.bil_pausa_laddning",
-    "scene_ev_resume": "scene.bil_tillat_laddning",
+    "ent_ev_control": "select.goe_123456_frc",
+    "ev_pause_option": "Off",
+    "ev_resume_option": "Neutral",
 }
 
 
@@ -145,8 +146,8 @@ class FakeHA:
             self._st("number.goe_123456_amp", self.ev_amp, "A", name="go-e Requested current", min=6, max=16, step=1),
             self._st("sensor.goe_123456_car_value", "Charging", name="go-e Car state"),
             self._st("sensor.polestar_2_battery_charge_level", round(self.car_soc), "%", name="Polestar 2 Battery charge level"),
-            self._st("scene.bil_pausa_laddning", "2025-11-30T22:00:00", name="Bil – pausa laddning"),
-            self._st("scene.bil_tillat_laddning", "2025-11-30T22:00:00", name="Bil – tillåt laddning"),
+            self._st("select.goe_123456_frc", "Off" if self.ev_paused else "Neutral", name="go-e Force state",
+                     options=["Neutral", "Off", "On"]),
         ]
 
     async def get_config(self):
@@ -161,12 +162,9 @@ class FakeHA:
     async def call_service(self, domain, service, data, return_response=False):
         eid = data.get("entity_id", "")
         if service == "turn_on" and domain == "scene":
-            if eid == "scene.bil_pausa_laddning":
-                self.ev_paused = True
-            elif eid == "scene.bil_tillat_laddning":
-                self.ev_paused = False
-            else:
-                self.scene = eid
+            self.scene = eid
+        elif service == "select_option" and eid.startswith("select.goe"):
+            self.ev_paused = data["option"] == "Off"
         elif service == "set_value" and eid.startswith("number.goe"):
             self.ev_amp = float(data["value"])
         elif service == "set_value":

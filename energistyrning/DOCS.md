@@ -65,9 +65,9 @@ Slå på under **Strategi → Elbil** och välj entiteter under **Enheter → El
 
 - **Laddboxens effekt**: `sensor.goe_<serienr>_nrg_11` (Power total)
 - **Laddström**: `number.goe_<serienr>_amp` (Requested current)
-- **Pausa / Återuppta**: två scener du skapar själv i HA. Använd go-e-entiteten *Force state*
-  (`select.goe_<serienr>_frc`). Pausa = *Off*, Återuppta = *Neutral*. Välj värdena i scen-redigeraren,
-  så stämmer de exakta texterna.
+- **Start/stopp av laddning**: `select.goe_<serienr>_frc` (Force state). Välj sedan värdet för
+  *PAUSA* (oftast *Off*) och *TILLÅT* (oftast *Neutral*) i listorna, som visar laddboxens egna alternativ.
+  En brytare (switch/input_boolean) fungerar också. Scener går fortfarande att använda som alternativ.
 
 Så fungerar det:
 - Laddströmmen sätts till `(effektgräns − husets förbrukning utan bil − marginal) / (230 V × faser)`,

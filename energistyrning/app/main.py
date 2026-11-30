@@ -14,7 +14,7 @@ import re
 
 from .settings import SECTIONS, SUGGEST_PATTERNS, SUGGESTIONS, SettingsStore
 
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 WEB_DIR = os.path.join(os.path.dirname(__file__), "web")
 INGRESS_IPS = {"172.30.32.2", "127.0.0.1", "::1"}
 
@@ -85,6 +85,7 @@ async def get_entities(request):
             "state": s.get("state"),
             "unit": attrs.get("unit_of_measurement") or "",
             "device_class": attrs.get("device_class") or "",
+            "options": [str(o) for o in attrs["options"]] if isinstance(attrs.get("options"), list) else None,
         })
     out.sort(key=lambda e: e["id"])
     return web.json_response(out)
@@ -108,6 +109,15 @@ async def post_suggest(request):
             if hit:
                 found[key] = hit[0]
                 break
+    ctl = found.get("ent_ev_control")
+    if ctl:
+        opts = next((s.get("attributes", {}).get("options") for s in states if s.get("entity_id") == ctl), None) or []
+        pause = next((o for o in opts if re.search(r"\b(off|aus|av|stop|don)", str(o), re.I)), None)
+        resume = next((o for o in opts if re.search(r"neutral", str(o), re.I)), None)
+        if pause:
+            found["ev_pause_option"] = str(pause)
+        if resume:
+            found["ev_resume_option"] = str(resume)
     solar = found.get("ent_solar_tomorrow") or found.get("ent_solar_today") or ""
     if solar.startswith("sensor.solcast"):
         found["solar_source"] = "solcast"
