@@ -48,6 +48,17 @@ Stänger du av funktionen används den vanliga självförbrukningsscenen och sta
 Nätladdningen begränsas automatiskt: `laddeffekt ≤ effektgräns − husets förbrukning − marginal`.
 Laddningen kan alltså aldrig själv skapa en ny effekttopp. Om nätsensorn saknas blockeras nätladdning helt.
 
+## Effekttariff
+
+Under **Strategi → Effekttariff** anger du nätbolagets modell. Standardvärdena är Dala Energis (2026):
+
+- Höglast vardagar 07–19. Helger och svenska röda dagar är låglast.
+- Högsäsong november–mars: 105 kr/kW för höglast. Övrig tid och låglast: 35 kr/kW.
+- Månadsvärdet är snittet av de 3 högsta topparna (en per dygn), räknat separat för höglast och låglast.
+
+"Dagtid" i övriga inställningar (effektgräns och laddeffekt) betyder höglast under högsäsong. Kortet **Effektavgift**
+visar månadens toppar och beräknad kostnad.
+
 ## Scener med mkaiser (exempel)
 
 ```yaml

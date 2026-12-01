@@ -333,3 +333,28 @@ select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 /* ---------- plan kommande dygn ---------- */
 .fc-chart svg { height: 240px; }
 .card-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+/* ---------- effektavgift ---------- */
+.tariff-row { display: flex; flex-direction: column; gap: 3px; padding-top: 8px; border-top: 1px solid var(--line); }
+.tariff-head { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); }
+.tariff-head b { margin-left: auto; color: var(--text); font-size: 13px; }
+.tariff-cat { font-weight: 700; color: var(--text); min-width: 58px; }
+.tariff-cat.high::before, .tariff-cat.low::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+.tariff-cat.high::before { background: var(--danger); }
+.tariff-cat.low::before { background: var(--accent); }
+.tariff-tops { font-size: 11.5px; color: var(--muted); }
+.fc-notes { margin-top: 10px; font-size: 12.5px; color: var(--muted); }
+.fc-notes:empty { display: none; }
+.fc-notes-title { font-weight: 700; color: var(--text); margin-bottom: 4px; }
+.fc-notes ul { margin: 0; padding-left: 18px; display: grid; gap: 3px; }
+#tariffCard { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(220px, 1fr) 1.3fr 1.3fr; gap: 10px 24px; align-items: start; }
+#tariffCard[hidden] { display: none; }
+.tariff-sum { display: flex; flex-direction: column; gap: 10px; }
+#tariffCard .tariff-row { border-top: 0; border-left: 1px solid var(--line); padding: 2px 0 0 20px; gap: 8px; }
+#tariffCard .tariff-head { font-size: 13px; }
+#tariffCard .tariff-head b { font-size: 18px; }
+#tariffCard .tariff-tops { font-size: 12.5px; line-height: 1.6; }
+@media (max-width: 900px) {
+  #tariffCard { grid-template-columns: 1fr; }
+  #tariffCard .tariff-row { border-left: 0; border-top: 1px solid var(--line); padding: 8px 0 0; }
+}

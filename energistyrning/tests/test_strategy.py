@@ -418,3 +418,59 @@ def test_project_soc_follows_plan():
     held = [k for k in proj if plan.slots[k].action == st.HOLD and k - 1 in proj]
     assert all(proj[k] == proj[k - 1] for k in held)
     assert st.project_soc(plan, at(0), None, s, TZ) == {}
+
+
+# ------------------------------------------------------------------ effekttariff (Dala Energi)
+
+def test_swedish_holidays_2026():
+    h = st.swedish_holidays(2026)
+    from datetime import date
+    for d in [(1, 1), (1, 6), (4, 3), (4, 5), (4, 6), (5, 1), (5, 14), (5, 24), (6, 6), (6, 20), (10, 31), (12, 25), (12, 26)]:
+        assert date(2026, *d) in h, d
+    assert date(2026, 6, 19) not in h  # midsommarafton är ingen röd dag
+
+
+def test_highload_and_season():
+    s = S()  # standard = Dala: vardagar 07–19, röda dagar låglast, högsäsong nov–mar
+    jan = lambda d, h: datetime(2026, 1, d, h, tzinfo=TZ)
+    assert st.is_highload(jan(15, 7), s) and st.is_day(jan(15, 7), s)
+    assert not st.is_highload(jan(15, 19), s)
+    assert not st.is_highload(jan(17, 12), s)  # lördag
+    assert not st.is_highload(jan(6, 12), s)   # trettondagen
+    may = datetime(2026, 5, 12, 12, tzinfo=TZ)
+    assert st.is_highload(may, s) and not st.is_day(may, s)  # höglast men inte högsäsong
+    assert st.tariff_price("high", jan(15, 12), s) == 105 and st.tariff_price("high", may, s) == 35
+    assert st.is_day(may, S(high_season_only=False))
+
+
+def test_month_tariff_top3_per_category():
+    s = S()
+    tr = st.PeakTracker({"cats": {"2026-01-12": {"high": 6000, "low": 9000}, "2026-01-13": {"high": 4000},
+                                  "2026-01-14": {"high": 5000, "low": 3000}, "2026-01-15": {"high": 1000},
+                                  "2025-12-30": {"high": 20000}}})
+    m = tr.month_tariff(datetime(2026, 1, 20, 12, tzinfo=TZ), s)
+    assert m["high"]["avg_w"] == 5000 and m["high"]["cost_kr"] == 525   # (6+5+4)/3 kW × 105
+    assert m["low"]["avg_w"] == 6000 and m["low"]["cost_kr"] == 210     # (9+3)/2 kW × 35
+    assert m["total_kr"] == 735
+
+
+def test_tracker_records_category():
+    tr = st.PeakTracker()
+    t = datetime(2026, 1, 15, 10, 0, tzinfo=TZ)
+    for i in range(0, 3601, 10):
+        tr.add(t + timedelta(seconds=i), 4000, 60, "high")
+    tr.add(t + timedelta(hours=1, seconds=10), 0, 60, "low")
+    assert abs(tr.cats["2026-01-15"]["high"] - 4000) < 50
+
+
+def test_plan_notes_explain_missing_charge():
+    s = S(peak_enabled=False)
+    plan = st.build_plan(day_slots(WINTER), at(0), soc=30, target=100, s=s, tz=TZ, can_charge=False)
+    assert any("Ladda från nät" in n for n in plan.notes)
+    plan = st.build_plan(day_slots(WINTER), at(0), soc=30, target=100, s=S(peak_enabled=False, min_spread=5), tz=TZ)
+    assert any("inte billigare" in n for n in plan.notes)
+    plan = st.build_plan(day_slots(WINTER), at(0), soc=30, target=100,
+                         s=S(peak_enabled=False, price_mode="absolute", expensive_abs=0.1), tz=TZ)
+    assert any("Alla kommande perioder" in n for n in plan.notes)
+    plan = st.build_plan(day_slots(WINTER), at(0), soc=30, target=100, s=S(peak_enabled=False), tz=TZ)
+    assert any(n.startswith("Laddar ca") for n in plan.notes)

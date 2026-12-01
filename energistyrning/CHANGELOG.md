@@ -1,5 +1,16 @@
 # Ändringslogg
 
+## 1.5.0
+- **Effekttariff enligt nätbolaget** (standardvärden från Dala Energi 2026): höglast vardagar 07–19, där helger och
+  svenska röda dagar räknas som låglast. Högsäsong är november–mars. Utanför högsäsongen räknas all tid som "nattetid"
+  för effektgräns och laddeffekt. Inställningarna finns under Strategi → Effekttariff.
+- Nytt kort **Effektavgift** i översikten: månadens tre högsta dygnstoppar för höglast och låglast var för sig,
+  deras snitt och beräknad kostnad i kronor.
+- **Varför laddas inte batteriet från nätet?** Under grafen *Plan kommande dygn* förklaras vad som stoppar nätladdningen,
+  till exempel att laddscen saknas, att prisskillnaden är för liten, att effektgränsen tar allt utrymme eller att alla
+  perioder räknas som dyra. Det står också hur mycket som planeras laddas.
+- Grafen *Elpris & plan* visar gränsen för "dyrt" för varje dygn, inte bara för idag.
+
 ## 1.4.0
 - Ny graf **Plan kommande dygn** i översikten. Den visar de närmaste 24 timmarna som ett band med planerat läge
   (ladda, självförbrukning, håll, urladda) och en kurva med batteriets beräknade laddnivå.
