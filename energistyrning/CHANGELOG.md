@@ -1,5 +1,11 @@
 # Ändringslogg
 
+## 1.5.2
+- Under grafen *Plan kommande dygn* förklaras varför nätladdning planeras eller inte, till exempel att laddscen saknas,
+  att alla perioder räknas som dyra (eller ingen), att prisskillnaden är för liten, att effektgränsen tar allt utrymme
+  eller att laddmålet redan är nått.
+- Grafen *Elpris & plan* visar gränsen för "dyrt" för varje dygn.
+
 ## 1.5.1
 - Återställd till 1.4.0. Effekttariffen från 1.5.0 (höglast/låglast, säsong, röda dagar, effektavgiftskortet och
   förklaringen av nätladdning) är borttagen igen.

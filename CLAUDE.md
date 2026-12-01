@@ -32,7 +32,7 @@ efter elpris, effekttariff och solprognos. All text i GUI och loggar är på sve
   eller `podman build -t energistyrning-test energistyrning && podman run --rm -p 8099:8099 -e DEMO=1 -e DATA_DIR=/tmp/demo energistyrning-test`.
 - Vid ändring: höj `version` i `energistyrning/config.yaml` **och** `VERSION` i `app/main.py`, uppdatera `CHANGELOG.md`, så kan användaren klicka Uppdatera i HA.
 - Tillägget startar i simuleringsläge – säkerhet först, styr aldrig invertern utan att användaren bett om det.
-- Status 2026-12-01: version 1.5.1 = samma kod som 1.4.0. Version 1.5.0 (Dala-tariff, effektavgiftskort, Plan.notes) backades på användarens begäran: "det vart fel med tarifferna". Fråga vad som var fel innan något av det byggs in igen.
+- Status 2026-12-01: version 1.5.2 = 1.4.0 + Plan.notes (förklaring av nätladdning) + dyrt-linje per dygn. Användarens nätladdning planeras aldrig – väntar på vad förklaringen säger. Version 1.5.1 var samma kod som 1.4.0. Version 1.5.0 (Dala-tariff, effektavgiftskort, Plan.notes) backades på användarens begäran: "det vart fel med tarifferna". Fråga vad som var fel innan något av det byggs in igen.
   Version 1.4.0 lade till grafen Plan kommande dygn (`st.project_soc`). Nordpool-sensorn har additional_costs 0.402 kr inkl. moms så att den matchar Greenely (verifierat vid ett tillfälle). Toppkapning via växelriktaren och elbil utan laddströmsstyrning.
   Ej verifierat mot användarens riktiga HA: mkaisers exakta entitetsnamn, Solcast-attribut, aarch64-bygge.
 

@@ -702,6 +702,10 @@ class Controller:
                       "price": round(x.price, 4), "level": x.level, "action": x.action, "soc": soc_proj.get(i)}
                      for i in shown_idx for x in (plan.slots[i],)],
             "soc_limits": {"reserve": s["reserve_soc"], "min": s["min_soc"]},
+            "plan_notes": plan.notes,
+            "thresholds": {d.isoformat(): info.get("expensive_from") for d in sorted(
+                {x.start.astimezone(self.tz).date() for x in plan.slots})
+                for info in (st.price_threshold_info(plan.slots, s, self.tz, d),) if info},
             "peak": {
                 "enabled": bool(s["peak_enabled"]),
                 "shave": self._peak_shave(),

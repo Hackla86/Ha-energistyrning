@@ -429,10 +429,20 @@ function renderEv(s) {
 
 /* ---------------------------------------------------------------- diagram */
 /* Plan kommande dygn: lägesband + beräknad laddnivå */
+function renderPlanNotes(s, slots) {
+  const notes = s.plan_notes || [];
+  const charging = slots.some((p) => p.action === "charge");
+  const box = $("#fcNotes");
+  if (!notes.length) { box.innerHTML = ""; return; }
+  box.innerHTML = `<div class="fc-notes-title">${charging ? "Nätladdning i planen" : "Varför planeras ingen nätladdning?"}</div>` +
+    `<ul>${notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>`;
+}
+
 function renderForecast(s) {
   const HORIZON = 24 * 3600 * 1000;
   const now = Date.parse(s.now);
   const slots = (s.plan || []).filter((p) => p.action && Date.parse(p.end) > now && Date.parse(p.start) < now + HORIZON);
+  renderPlanNotes(s, slots);
   $("#fcLegend").innerHTML = [["charge", "Ladda"], ["self_consumption", "Självförbrukning"], ["hold", "Håll"], ["discharge", "Urladda"]]
     .map(([k, l]) => `<span><i style="background:${MODE[k].color}"></i>${l}</span>`).join("") +
     `<span><i style="background:var(--battery);height:3px;border-radius:2px"></i>Laddnivå</span>` +
@@ -533,7 +543,7 @@ function renderChart(s) {
   const t0 = t[0][0], t1 = t[t.length - 1][1];
   const prices = plan.map((p) => p.price);
   const lo = Math.min(0, ...prices);
-  let hi = Math.max(...prices, s.price.expensive_from || 0);
+  let hi = Math.max(...prices, ...Object.values(s.thresholds || {}).filter((v) => v !== null), s.price.expensive_from || 0);
   hi = hi <= lo ? lo + 1 : hi * 1.08;
   const X = (ms) => pl + ((ms - t0) / (t1 - t0)) * (W - pl - pr);
   const Y = (v) => pt + (1 - (v - lo) / (hi - lo)) * (H - pt - pb);
@@ -559,11 +569,15 @@ function renderChart(s) {
       if (midnight) g += `<line class="gridline" x1="${x}" x2="${x}" y1="${pt}" y2="${H - pb}" stroke-dasharray="4 4"/>`;
     }
   });
-  // Dyrt-gräns och snitt gäller dagens del av diagrammet
-  const todayEnd = plan.findIndex((p, i) => i > 0 && p.start.slice(0, 10) !== plan[0].start.slice(0, 10));
-  const xEnd = todayEnd > 0 ? X(t[todayEnd][0]) : W - pr;
+  // Dyrt-gränsen räknas per dygn – rita en linje för varje dygn
   let lines = "";
-  if (s.price.expensive_from !== undefined) lines += `<line x1="${pl}" x2="${xEnd}" y1="${Y(s.price.expensive_from)}" y2="${Y(s.price.expensive_from)}" stroke="var(--danger)" stroke-width="1.5" stroke-dasharray="6 5"/>`;
+  const thr = s.thresholds || {};
+  for (const day of Object.keys(thr)) {
+    const idx = plan.map((p, i) => (p.start.slice(0, 10) === day ? i : -1)).filter((i) => i >= 0);
+    if (!idx.length || thr[day] === null || thr[day] === undefined) continue;
+    const x0 = X(t[idx[0]][0]), x1 = X(t[idx[idx.length - 1]][1]), y = Y(thr[day]);
+    lines += `<line x1="${x0}" x2="${x1}" y1="${y}" y2="${y}" stroke="var(--danger)" stroke-width="1.5" stroke-dasharray="6 5"/>`;
+  }
   if (now >= t0 && now <= t1) {
     lines += `<line x1="${X(now)}" x2="${X(now)}" y1="${pt - 4}" y2="${H - pb}" stroke="var(--text)" stroke-width="1.5"/>` +
       `<rect x="${X(now) - 15}" y="${pt - 12}" width="30" height="16" rx="8" fill="var(--text)"/>` +

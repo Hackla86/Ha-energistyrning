@@ -418,3 +418,24 @@ def test_project_soc_follows_plan():
     held = [k for k in proj if plan.slots[k].action == st.HOLD and k - 1 in proj]
     assert all(proj[k] == proj[k - 1] for k in held)
     assert st.project_soc(plan, at(0), None, s, TZ) == {}
+
+
+def test_plan_notes_explain_missing_charge():
+    s = S(peak_enabled=False)
+    plan = st.build_plan(day_slots(WINTER), at(0), soc=30, target=100, s=s, tz=TZ, can_charge=False)
+    assert any("Ladda från nät" in n for n in plan.notes)
+    plan = st.build_plan(day_slots(WINTER), at(0), soc=30, target=100, s=S(peak_enabled=False, min_spread=5), tz=TZ)
+    assert any("inte billigare" in n for n in plan.notes)
+    # Fast gräns under alla priser (t.ex. efter att avgifter lagts på) – allt dyrt, ingen laddning
+    plan = st.build_plan(day_slots(WINTER), at(0), soc=30, target=100,
+                         s=S(peak_enabled=False, price_mode="absolute", expensive_abs=0.1), tz=TZ)
+    assert any("Alla kommande perioder" in n for n in plan.notes)
+    assert not any(x.action == st.CHARGE for x in plan.slots)
+    plan = st.build_plan(day_slots(WINTER), at(0), soc=30, target=100,
+                         s=S(peak_enabled=False, price_mode="absolute", expensive_abs=10), tz=TZ)
+    assert any("Inget pris framåt räknas som dyrt" in n for n in plan.notes)
+    plan = st.build_plan(day_slots(WINTER), at(0), soc=30, target=100,
+                         s=S(peak_enabled=True, peak_limit_night_w=2000, peak_limit_day_w=2000, est_load_w=1500), tz=TZ)
+    assert any("effektgränsen" in n for n in plan.notes)
+    plan = st.build_plan(day_slots(WINTER), at(0), soc=30, target=100, s=S(peak_enabled=False), tz=TZ)
+    assert any(n.startswith("Laddar ca") for n in plan.notes)

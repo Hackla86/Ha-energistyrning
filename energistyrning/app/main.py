@@ -14,7 +14,7 @@ import re
 
 from .settings import GOE_FRC_LABELS, SECTIONS, SUGGEST_PATTERNS, SUGGESTIONS, SettingsStore, guess_ev_options
 
-VERSION = "1.5.1"
+VERSION = "1.5.2"
 WEB_DIR = os.path.join(os.path.dirname(__file__), "web")
 INGRESS_IPS = {"172.30.32.2", "127.0.0.1", "::1"}
 

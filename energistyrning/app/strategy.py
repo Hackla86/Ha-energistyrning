@@ -66,6 +66,7 @@ class Plan:
     cur: int | None
     blocks: list[Block] = field(default_factory=list)
     target_soc: float = 100.0
+    notes: list[str] = field(default_factory=list)  # varför nätladdning planeras eller inte
 
     @property
     def current(self) -> Slot | None:
@@ -223,16 +224,43 @@ def build_plan(slots: list[Slot], now: datetime, soc: float | None, target: floa
     allow_grid = can_charge and s["grid_charge_enabled"]
     soc_est = float(soc) if soc is not None else reserve
     window_start = cur
+    notes = plan.notes
+    limit_txt = (f"fast gräns {_fmt(float(s['expensive_abs']))}" if s["price_mode"] == "absolute"
+             else f"{s['expensive_pct']} % över dagens snitt")
+    if not can_charge:
+        notes.append("Ingen scen för 'Ladda från nät' är vald under Enheter → Styrning – nätladdning planeras aldrig.")
+    elif not s["grid_charge_enabled"]:
+        notes.append("'Tillåt laddning från nät' är avstängt under Strategi → Laddning & tider.")
+    if not plan.blocks:
+        notes.append(f"Inget pris framåt räknas som dyrt ({limit_txt}, högsta pris {_fmt(max(x.price for x in slots[cur:]))}) "
+                     "– då finns ingen dyr period att ladda inför. Sänk gränsen under Strategi → Elpris.")
+    elif plan.blocks[0].start == cur and plan.blocks[0].end == len(slots):
+        notes.append(f"Alla kommande perioder räknas som dyra ({limit_txt}, lägsta pris {_fmt(min(x.price for x in slots[cur:]))}) "
+                     "– det finns ingen billigare tid att ladda i. Höj gränsen eller välj 'Relativt dagens snittpris' "
+                     "under Strategi → Elpris.")
 
-    for block in plan.blocks:
+    for bi, block in enumerate(plan.blocks):
         need = max(0.0, target - soc_est) / 100.0 * cap
         block.need_kwh = need
         got = 0.0
-        if allow_grid and need > 0.005 * cap:
+        when = f"kl {_hhmm(slots[block.start].start, tz)}"
+        if slots[block.start].start.astimezone(tz).date() != now.astimezone(tz).date():
+            when = "imorgon " + when
+        why = ""
+        if allow_grid and need <= 0.005 * cap:
+            why = f"Batteriet beräknas ha {soc_est:.0f} % inför dyr period {when} – laddmålet {target:.0f} % är redan nått."
+        elif allow_grid:
             candidates = sorted(range(window_start, block.start), key=lambda k: (slots[k].price, slots[k].start))
+            if not candidates and block.start > cur:
+                why = f"Ingen billigare tid före dyr period {when} att ladda i."
+            limited = 0
             for k in candidates:
                 sl = slots[k]
                 if sl.price / rte + float(s["min_spread"]) > block.avg_price:
+                    if got == 0 and not limited:
+                        why = (f"Inför dyr period {when} (snitt {_fmt(block.avg_price)}): billigaste tid före kostar "
+                               f"{_fmt(sl.price)}, med verkningsgrad och minsta prisskillnad "
+                               f"{_fmt(sl.price / rte + float(s['min_spread']))} – inte billigare.")
                     break  # sorterat på pris – resten är dyrare
                 local = sl.start.astimezone(tz)
                 power = charge_power_at(local, s)
@@ -240,6 +268,11 @@ def build_plan(slots: list[Slot], now: datetime, soc: float | None, target: floa
                 if limit > 0:
                     power = min(power, limit - float(s["est_load_w"]) - float(s["charge_margin_w"]))
                 if power < float(s["min_charge_power_w"]) or power <= 0:
+                    limited += 1
+                    if got == 0:
+                        why = (f"Inför dyr period {when}: effektgränsen ({limit:.0f} W) minus uppskattad förbrukning "
+                               f"({s['est_load_w']} W) och marginal ({s['charge_margin_w']} W) lämnar under "
+                               f"{s['min_charge_power_w']} W för laddning.")
                     continue
                 hours = (sl.end - max(sl.start, now)).total_seconds() / 3600
                 sl.action = CHARGE
@@ -248,6 +281,10 @@ def build_plan(slots: list[Slot], now: datetime, soc: float | None, target: floa
                     break
         block.planned_kwh = got
         block.filled = got + 1e-9 >= need or need <= 0.005 * cap
+        if got > 0:
+            why = f"Laddar ca {got:.1f} kWh".replace(".", ",") + f" från nät inför dyr period {when}."
+        if why and bi < 4:
+            notes.append(why)
         soc_est = max(soc_est, min(target, soc_est + got / cap * 100.0))
 
         block_hours = sum(x.hours for x in slots[block.start:block.end])
@@ -260,9 +297,12 @@ def build_plan(slots: list[Slot], now: datetime, soc: float | None, target: floa
         window_start = block.end
 
     if allow_grid and s["always_charge_enabled"]:
-        for k in range(cur, len(slots)):
-            if slots[k].level == "cheap":
-                slots[k].action = CHARGE
+        cheap = [k for k in range(cur, len(slots)) if slots[k].level == "cheap"]
+        for k in cheap:
+            slots[k].action = CHARGE
+        if not cheap:
+            notes.append(f"'Ladda alltid vid mycket lågt pris': inget pris framåt är under {_fmt(float(s['always_charge_below']))} "
+                         f"(lägsta är {_fmt(min(x.price for x in slots[cur:]))}). Avgifterna i elpris-sensorn ingår i priset.")
 
     if s["hold_for_expensive"] and plan.blocks:
         for k in range(cur, plan.blocks[-1].start):
