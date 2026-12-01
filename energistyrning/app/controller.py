@@ -324,7 +324,7 @@ class Controller:
 
         # Effektmätning (för visning – själva kapningen sköts av växelriktaren)
         window = int(s["peak_window"])
-        self.tracker.add(local, live.grid_w, window or 60, "high" if st.is_highload(local, s) else "low")
+        self.tracker.add(local, live.grid_w, window or 60)
         limit = st.peak_limit_at(local, s)
         net = live.net_demand
         ev_on = bool(s["ev_enabled"] and self._ev_current_writable())
@@ -702,10 +702,6 @@ class Controller:
                       "price": round(x.price, 4), "level": x.level, "action": x.action, "soc": soc_proj.get(i)}
                      for i in shown_idx for x in (plan.slots[i],)],
             "soc_limits": {"reserve": s["reserve_soc"], "min": s["min_soc"]},
-            "plan_notes": plan.notes,
-            "thresholds": {d.isoformat(): info.get("expensive_from") for d in sorted(
-                {x.start.astimezone(self.tz).date() for x in plan.slots})
-                for info in (st.price_threshold_info(plan.slots, s, self.tz, d),) if info},
             "peak": {
                 "enabled": bool(s["peak_enabled"]),
                 "shave": self._peak_shave(),
@@ -718,10 +714,6 @@ class Controller:
                 "period_avg": round(self.tracker.current_avg_w(local, window or 60)),
                 "today_max": self.tracker.days.get(local.date().isoformat()),
                 "month_top": self.tracker.month_top(local),
-                "category": "high" if st.is_highload(local, s) else "low",
-                "high_season": st.is_high_season(local, s),
-                "tariff": self.tracker.month_tariff(local, s, {
-                    self.tracker.period_cat: self.tracker.current_avg_w(local, window or 60)}),
             },
             "errors": errors,
             "warnings": warnings,

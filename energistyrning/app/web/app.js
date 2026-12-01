@@ -116,7 +116,6 @@ function renderStatus() {
   renderEv(s);
   renderChart(s);
   renderForecast(s);
-  renderTariff(s);
   renderLog($("#logShort"), s.log || [], 5);
   if (state.tab === "log") renderLog($("#logFull"), s.log || [], 200);
   $("#flowTime").textContent = "Uppdaterad " + hhmm(s.now) + s.now.slice(16, 19);
@@ -339,6 +338,7 @@ function renderPeak(s) {
   const color = pct >= 100 ? "var(--danger)" : pct > 80 ? "var(--warn)" : "var(--accent)";
   const what = (pk.window === 0 ? "Effekt nu" : pk.window === 15 ? "Prognos denna kvart" : "Prognos denna timme") +
     (s.ev && s.ev.enabled ? " (utan elbil – den styrs separat)" : "");
+  const top = (pk.month_top || []).map((t) => `${t.day.slice(8)}/${Number(t.day.slice(5, 7))}: ${fmtW(t.w)}`).join(" · ");
   let badge = `<span class="level normal">Ingen gräns</span>`;
   if (pk.enabled && limit > 0) badge = pk.active ? `<span class="level active">Över gräns</span>` : `<span class="level ok">Under gräns</span>`;
   const shave = pk.shave ? `Toppkapning: batteriet tar över vid ${fmtW(pk.start_w)}` : "Toppkapning av";
@@ -349,7 +349,7 @@ function renderPeak(s) {
     <div class="bar"><i style="width:${pct}%;background:${color}"></i></div>
     <div class="kpi-foot"><span>${what}</span><span>Husets behov ${fmtW(net)}</span></div>
     ${pk.shave ? "" : `<div class="kpi-foot"><span>${shave}</span></div>`}
-`;
+    <div class="kpi-foot"><span>${top ? "Månadens toppar: " + top : "Inga toppar registrerade ännu denna månad"}</span></div>`;
 }
 
 /* Snabbjustering av startgränsen – byggs en gång så att den inte nollställs vid varje uppdatering */
@@ -408,32 +408,6 @@ async function saveStart(v) {
   }
 }
 
-function renderTariff(s) {
-  const tf = s.peak && s.peak.tariff;
-  const card = $("#tariffCard");
-  card.hidden = !tf;
-  if (!tf) return;
-  const months = ["januari", "februari", "mars", "april", "maj", "juni", "juli", "augusti", "september", "oktober", "november", "december"];
-  const month = months[Number(s.now.slice(5, 7)) - 1];
-  const nowCat = s.peak.category === "high" ? "Höglast" : "Låglast";
-  const row = (key, label) => {
-    const c = tf[key];
-    const tops = c.top.length ? c.top.map((x) => `${Number(x.day.slice(8))}/${Number(x.day.slice(5, 7))} ${fmtW(x.w)}`).join(" · ") : "Inga toppar ännu";
-    return `<div class="tariff-row">
-      <div class="tariff-head"><span class="tariff-cat ${key}">${label}</span><span>${fmtW(c.avg_w)} × ${nf(c.kr_kw)} kr/kW</span><b>${nf(c.cost_kr)} kr</b></div>
-      <div class="tariff-tops">${tops}</div></div>`;
-  };
-  card.innerHTML = `
-    <div class="tariff-sum">
-      <div class="kpi-top"><div class="kpi-title">${svgIcon("price")}Effektavgift ${month}</div>
-        <span class="level ${s.peak.category === "high" && s.peak.high_season ? "active" : "normal"}">${nowCat} nu</span></div>
-      <div class="kpi-value">${nf(tf.total_kr)}<small>kr hittills</small></div>
-      <div class="kpi-foot"><span>Snitt av de ${tf.n} högsta dygnen per kategori</span></div>
-    </div>
-    ${row("high", "Höglast")}
-    ${row("low", "Låglast")}`;
-}
-
 function renderEv(s) {
   const card = $("#evCard");
   const ev = s.ev;
@@ -455,20 +429,10 @@ function renderEv(s) {
 
 /* ---------------------------------------------------------------- diagram */
 /* Plan kommande dygn: lägesband + beräknad laddnivå */
-function renderPlanNotes(s, slots) {
-  const notes = s.plan_notes || [];
-  const charging = slots.some((p) => p.action === "charge");
-  const box = $("#fcNotes");
-  if (!notes.length) { box.innerHTML = ""; return; }
-  box.innerHTML = `<div class="fc-notes-title">${charging ? "Nätladdning i planen" : "Varför planeras ingen nätladdning?"}</div>` +
-    `<ul>${notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>`;
-}
-
 function renderForecast(s) {
   const HORIZON = 24 * 3600 * 1000;
   const now = Date.parse(s.now);
   const slots = (s.plan || []).filter((p) => p.action && Date.parse(p.end) > now && Date.parse(p.start) < now + HORIZON);
-  renderPlanNotes(s, slots);
   $("#fcLegend").innerHTML = [["charge", "Ladda"], ["self_consumption", "Självförbrukning"], ["hold", "Håll"], ["discharge", "Urladda"]]
     .map(([k, l]) => `<span><i style="background:${MODE[k].color}"></i>${l}</span>`).join("") +
     `<span><i style="background:var(--battery);height:3px;border-radius:2px"></i>Laddnivå</span>` +
@@ -569,7 +533,7 @@ function renderChart(s) {
   const t0 = t[0][0], t1 = t[t.length - 1][1];
   const prices = plan.map((p) => p.price);
   const lo = Math.min(0, ...prices);
-  let hi = Math.max(...prices, ...Object.values(s.thresholds || {}).filter((v) => v !== null), s.price.expensive_from || 0);
+  let hi = Math.max(...prices, s.price.expensive_from || 0);
   hi = hi <= lo ? lo + 1 : hi * 1.08;
   const X = (ms) => pl + ((ms - t0) / (t1 - t0)) * (W - pl - pr);
   const Y = (v) => pt + (1 - (v - lo) / (hi - lo)) * (H - pt - pb);
@@ -595,15 +559,11 @@ function renderChart(s) {
       if (midnight) g += `<line class="gridline" x1="${x}" x2="${x}" y1="${pt}" y2="${H - pb}" stroke-dasharray="4 4"/>`;
     }
   });
-  // Dyrt-gränsen räknas per dygn – rita en linje för varje dygn
+  // Dyrt-gräns och snitt gäller dagens del av diagrammet
+  const todayEnd = plan.findIndex((p, i) => i > 0 && p.start.slice(0, 10) !== plan[0].start.slice(0, 10));
+  const xEnd = todayEnd > 0 ? X(t[todayEnd][0]) : W - pr;
   let lines = "";
-  const thr = s.thresholds || {};
-  for (const day of Object.keys(thr)) {
-    const idx = plan.map((p, i) => (p.start.slice(0, 10) === day ? i : -1)).filter((i) => i >= 0);
-    if (!idx.length || thr[day] === null || thr[day] === undefined) continue;
-    const x0 = X(t[idx[0]][0]), x1 = X(t[idx[idx.length - 1]][1]), y = Y(thr[day]);
-    lines += `<line x1="${x0}" x2="${x1}" y1="${y}" y2="${y}" stroke="var(--danger)" stroke-width="1.5" stroke-dasharray="6 5"/>`;
-  }
+  if (s.price.expensive_from !== undefined) lines += `<line x1="${pl}" x2="${xEnd}" y1="${Y(s.price.expensive_from)}" y2="${Y(s.price.expensive_from)}" stroke="var(--danger)" stroke-width="1.5" stroke-dasharray="6 5"/>`;
   if (now >= t0 && now <= t1) {
     lines += `<line x1="${X(now)}" x2="${X(now)}" y1="${pt - 4}" y2="${H - pb}" stroke="var(--text)" stroke-width="1.5"/>` +
       `<rect x="${X(now) - 15}" y="${pt - 12}" width="30" height="16" rx="8" fill="var(--text)"/>` +

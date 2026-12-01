@@ -5,9 +5,6 @@ efter elpris, effekttariff och solprognos. All text i GUI och loggar är på sve
 
 ## Användarens anläggning
 - Sungrow-växelriktare, sensorer och styrning via **mkaiser**-integrationen (Modbus).
-- Nätbolag: **Dala Energi** (prislista från 2026-01-01, inkl. moms): effekt 105 kr/kW höglast vinter
-  (nov–mar, vardagar 07–19, röda dagar = låglast), 35 kr/kW låglast och höglast sommar. Månadsvärdet är snittet
-  av de 3 högsta topparna på olika dygn, separat för hög- och låglast. Överföring 9,0 öre/kWh. Timme eller kvart är inte angivet.
 - Effekttariff → effekttoppar ska kapas. Elpris från Nordpool. Solprognos från **Solcast**.
 - Laddning/urladdning/självförbrukning styrs via **scener som användaren väljer i GUI:t**. Laddeffekt sätts via ett number/input_number.
 - HA står på en annan plats → installeras via GitHub-repot `Hackla86/ha-energistyrning`
@@ -35,8 +32,8 @@ efter elpris, effekttariff och solprognos. All text i GUI och loggar är på sve
   eller `podman build -t energistyrning-test energistyrning && podman run --rm -p 8099:8099 -e DEMO=1 -e DATA_DIR=/tmp/demo energistyrning-test`.
 - Vid ändring: höj `version` i `energistyrning/config.yaml` **och** `VERSION` i `app/main.py`, uppdatera `CHANGELOG.md`, så kan användaren klicka Uppdatera i HA.
 - Tillägget startar i simuleringsläge – säkerhet först, styr aldrig invertern utan att användaren bett om det.
-- Status 2026-12-01: version 1.5.0. Tariffmodellen: `is_highload`/`is_high_season`/`is_day`, `swedish_holidays`, `PeakTracker.cats` + `month_tariff`. Plan-förklaringar i `Plan.notes`. Version 1.4.0 lade till grafen Plan kommande dygn (`st.project_soc`).
-  Öppet: användaren tyckte att grafen för nästa dygn 'såg konstig ut' och att ingen nätladdning planerades. Väntar på skärmdump och på förklaringarna från 1.5.0. Nordpool-sensorn har additional_costs 0.402 kr inkl. moms så att den matchar Greenely (verifierat vid ett tillfälle). Toppkapning via växelriktaren och elbil utan laddströmsstyrning.
+- Status 2026-12-01: version 1.5.1 = samma kod som 1.4.0. Version 1.5.0 (Dala-tariff, effektavgiftskort, Plan.notes) backades på användarens begäran: "det vart fel med tarifferna". Fråga vad som var fel innan något av det byggs in igen.
+  Version 1.4.0 lade till grafen Plan kommande dygn (`st.project_soc`). Nordpool-sensorn har additional_costs 0.402 kr inkl. moms så att den matchar Greenely (verifierat vid ett tillfälle). Toppkapning via växelriktaren och elbil utan laddströmsstyrning.
   Ej verifierat mot användarens riktiga HA: mkaisers exakta entitetsnamn, Solcast-attribut, aarch64-bygge.
 
 ## Effekttoppar (från 1.3.0)

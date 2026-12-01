@@ -15,8 +15,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from datetime import date, datetime, time, timedelta, tzinfo
-from functools import lru_cache
+from datetime import datetime, time, timedelta, tzinfo
 
 CHARGE = "charge"
 SELF = "self_consumption"
@@ -67,7 +66,6 @@ class Plan:
     cur: int | None
     blocks: list[Block] = field(default_factory=list)
     target_soc: float = 100.0
-    notes: list[str] = field(default_factory=list)  # varför nätladdning planeras eller inte
 
     @property
     def current(self) -> Slot | None:
@@ -135,61 +133,10 @@ def in_window(t: time, start: time, end: time) -> bool:
     return t >= start or t < end
 
 
-def _easter(year: int) -> date:
-    """Påskdagen (gregoriansk, anonym algoritm)."""
-    a, b, c = year % 19, year // 100, year % 100
-    d, e = b // 4, b % 4
-    f = (b + 8) // 25
-    g = (b - f + 1) // 3
-    h = (19 * a + b - d - g + 15) % 30
-    i, k = c // 4, c % 4
-    l = (32 + 2 * e + 2 * i - h - k) % 7
-    m = (a + 11 * h + 22 * l) // 451
-    month = (h + l - 7 * m + 114) // 31
-    day = (h + l - 7 * m + 114) % 31 + 1
-    return date(year, month, day)
-
-
-@lru_cache(maxsize=16)
-def swedish_holidays(year: int) -> frozenset:
-    """Svenska röda dagar (allmänna helgdagar)."""
-    e = _easter(year)
-    midsummer = next(date(year, 6, d) for d in range(20, 27) if date(year, 6, d).weekday() == 5)
-    all_saints = next(d for d in (date(year, 10, 31) + timedelta(days=i) for i in range(7)) if d.weekday() == 5)
-    return frozenset({
-        date(year, 1, 1), date(year, 1, 6),
-        e - timedelta(days=2), e, e + timedelta(days=1),     # långfredag, påskdagen, annandag påsk
-        date(year, 5, 1), e + timedelta(days=39),             # första maj, Kristi himmelsfärd
-        e + timedelta(days=49), date(year, 6, 6),             # pingstdagen, nationaldagen
-        midsummer, all_saints, date(year, 12, 25), date(year, 12, 26),
-    })
-
-
-def is_highload(local_dt: datetime, s: dict) -> bool:
-    """Höglasttid enligt nätbolaget (oavsett säsong): t.ex. vardagar 07–19, ej röda dagar."""
+def is_day(local_dt: datetime, s: dict) -> bool:
     if s["weekend_as_night"] and local_dt.weekday() >= 5:
         return False
-    if s["holidays_as_night"] and local_dt.date() in swedish_holidays(local_dt.year):
-        return False
     return in_window(local_dt.time(), parse_hhmm(s["day_start"]), parse_hhmm(s["day_end"]))
-
-
-def is_high_season(local_dt: datetime, s: dict) -> bool:
-    if not s["high_season_only"]:
-        return True
-    return local_dt.month >= int(s["high_season_start"]) or local_dt.month <= int(s["high_season_end"])
-
-
-def is_day(local_dt: datetime, s: dict) -> bool:
-    """'Dagtid' = när den dyra effektgränsen gäller: höglast under högsäsong."""
-    return is_highload(local_dt, s) and is_high_season(local_dt, s)
-
-
-def tariff_price(category: str, local_dt: datetime, s: dict) -> float:
-    """kr/kW för en effekttopp i kategorin 'high' eller 'low' den månaden."""
-    if category == "high":
-        return float(s["tariff_high_kr_kw"] if is_high_season(local_dt, s) else s["tariff_high_summer_kr_kw"])
-    return float(s["tariff_low_kr_kw"])
 
 
 def charge_power_at(local_dt: datetime, s: dict) -> float:
@@ -276,39 +223,16 @@ def build_plan(slots: list[Slot], now: datetime, soc: float | None, target: floa
     allow_grid = can_charge and s["grid_charge_enabled"]
     soc_est = float(soc) if soc is not None else reserve
     window_start = cur
-    notes = plan.notes
-    if not can_charge:
-        notes.append("Ingen scen för 'Ladda från nät' är vald under Enheter → Styrning – nätladdning planeras aldrig.")
-    elif not s["grid_charge_enabled"]:
-        notes.append("'Tillåt laddning från nät' är avstängt under Strategi → Laddning.")
-    if not plan.blocks:
-        notes.append("Ingen dyr period framåt med nuvarande gräns för 'dyrt' – då finns inget att ladda inför.")
-    elif plan.blocks[0].start == cur and plan.blocks[0].end == len(slots):
-        notes.append("Alla kommande perioder räknas som dyra – det finns ingen billigare tid att ladda i. "
-                     "Höj gränsen för 'dyrt' under Strategi → Elpris.")
 
-    for bi, block in enumerate(plan.blocks):
+    for block in plan.blocks:
         need = max(0.0, target - soc_est) / 100.0 * cap
         block.need_kwh = need
         got = 0.0
-        when = f"kl {_hhmm(slots[block.start].start, tz)}"
-        if slots[block.start].start.astimezone(tz).date() != now.astimezone(tz).date():
-            when = "imorgon " + when
-        why = ""
-        if allow_grid and need <= 0.005 * cap:
-            why = f"Batteriet beräknas vara fullt nog ({soc_est:.0f} %) inför dyr period {when}."
-        elif allow_grid:
+        if allow_grid and need > 0.005 * cap:
             candidates = sorted(range(window_start, block.start), key=lambda k: (slots[k].price, slots[k].start))
-            if not candidates and block.start > cur:
-                why = f"Ingen billigare tid före dyr period {when} att ladda i."
-            limited = 0
             for k in candidates:
                 sl = slots[k]
                 if sl.price / rte + float(s["min_spread"]) > block.avg_price:
-                    if got == 0 and not limited:
-                        why = (f"Inför dyr period {when} (snitt {_fmt(block.avg_price)}): billigaste tid före kostar "
-                               f"{_fmt(sl.price)}, med verkningsgrad och minsta prisskillnad {_fmt(sl.price / rte + float(s['min_spread']))} "
-                               f"– inte billigare. Sänk 'Minsta prisskillnad' eller höj verkningsgraden om det borde löna sig.")
                     break  # sorterat på pris – resten är dyrare
                 local = sl.start.astimezone(tz)
                 power = charge_power_at(local, s)
@@ -316,10 +240,6 @@ def build_plan(slots: list[Slot], now: datetime, soc: float | None, target: floa
                 if limit > 0:
                     power = min(power, limit - float(s["est_load_w"]) - float(s["charge_margin_w"]))
                 if power < float(s["min_charge_power_w"]) or power <= 0:
-                    limited += 1
-                    if got == 0:
-                        why = (f"Inför dyr period {when}: effektgränsen minus uppskattad förbrukning och marginal lämnar "
-                               f"under {s['min_charge_power_w']} W för laddning.")
                     continue
                 hours = (sl.end - max(sl.start, now)).total_seconds() / 3600
                 sl.action = CHARGE
@@ -328,10 +248,6 @@ def build_plan(slots: list[Slot], now: datetime, soc: float | None, target: floa
                     break
         block.planned_kwh = got
         block.filled = got + 1e-9 >= need or need <= 0.005 * cap
-        if got > 0:
-            why = f"Laddar ca {got:.1f} kWh".replace(".", ",") + f" från nät inför dyr period {when}."
-        if why and bi < 4:
-            notes.append(why)
         soc_est = max(soc_est, min(target, soc_est + got / cap * 100.0))
 
         block_hours = sum(x.hours for x in slots[block.start:block.end])
@@ -344,13 +260,9 @@ def build_plan(slots: list[Slot], now: datetime, soc: float | None, target: floa
         window_start = block.end
 
     if allow_grid and s["always_charge_enabled"]:
-        cheap = [k for k in range(cur, len(slots)) if slots[k].level == "cheap"]
-        for k in cheap:
-            slots[k].action = CHARGE
-        if not cheap:
-            lowest = min(x.price for x in slots[cur:])
-            notes.append(f"'Ladda alltid vid mycket lågt pris': inget pris framåt är under {_fmt(float(s['always_charge_below']))} "
-                         f"(lägsta är {_fmt(lowest)}). Tänk på att påslag och avgifter i elpris-sensorn ingår.")
+        for k in range(cur, len(slots)):
+            if slots[k].level == "cheap":
+                slots[k].action = CHARGE
 
     if s["hold_for_expensive"] and plan.blocks:
         for k in range(cur, plan.blocks[-1].start):
@@ -407,9 +319,6 @@ class PeakTracker:
     def __init__(self, saved: dict | None = None):
         saved = saved or {}
         self.days: dict[str, float] = dict(saved.get("days", {}))  # "YYYY-MM-DD" -> högsta medel (W)
-        # "YYYY-MM-DD" -> {"high": W, "low": W} – dygnets högsta per tariffkategori
-        self.cats: dict[str, dict] = {k: dict(v) for k, v in (saved.get("cats") or {}).items()}
-        self.period_cat = "low"
         self.period_key: str | None = None
         self.period_start: datetime | None = None
         self.energy_wh = 0.0
@@ -423,7 +332,7 @@ class PeakTracker:
         start = local.replace(minute=floor, second=0, microsecond=0)
         return start.isoformat(), start
 
-    def add(self, local: datetime, grid_w: float | None, minutes: int, category: str = "low") -> None:
+    def add(self, local: datetime, grid_w: float | None, minutes: int) -> None:
         minutes = minutes or 60
         key, start = self._period(local, minutes)
         if self.last is not None and grid_w is not None:
@@ -434,7 +343,6 @@ class PeakTracker:
         if key != self.period_key:
             self._finish(minutes)
             self.period_key, self.period_start, self.energy_wh = key, start, 0.0
-            self.period_cat = category
         self.last = local
         if grid_w is not None:
             self.last_grid = grid_w
@@ -446,13 +354,8 @@ class PeakTracker:
         day = self.period_start.date().isoformat()
         if avg_w > self.days.get(day, 0.0):
             self.days[day] = round(avg_w)
-        cat = self.cats.setdefault(day, {})
-        if avg_w > cat.get(self.period_cat, 0.0):
-            cat[self.period_cat] = round(avg_w)
         for old in sorted(self.days)[:-62]:
             del self.days[old]
-        for old in sorted(self.cats)[:-62]:
-            del self.cats[old]
 
     def current_avg_w(self, local: datetime, minutes: int) -> float:
         if self.period_start is None:
@@ -477,32 +380,8 @@ class PeakTracker:
         days.sort(key=lambda x: -x[1])
         return [{"day": d, "w": v} for d, v in days[:n]]
 
-    def month_tariff(self, local: datetime, s: dict, current: dict | None = None) -> dict:
-        """Månadens N högsta dygnstoppar per kategori, snitt och beräknad kostnad.
-
-        current = {"high"/"low": W} för pågående period, räknas med som om den avslutats nu.
-        """
-        n = int(s["tariff_top_n"])
-        prefix = local.strftime("%Y-%m")
-        out = {"total_kr": 0.0}
-        for category in ("high", "low"):
-            per_day = {d: v[category] for d, v in self.cats.items() if d.startswith(prefix) and v.get(category)}
-            today = local.date().isoformat()
-            if current and current.get(category):
-                per_day[today] = max(per_day.get(today, 0), round(current[category]))
-            top = sorted(per_day.items(), key=lambda x: -x[1])[:n]
-            avg = sum(v for _, v in top) / len(top) if top else 0.0
-            price = tariff_price(category, local, s)
-            cost = avg / 1000 * price
-            out[category] = {"top": [{"day": d, "w": v} for d, v in top], "avg_w": round(avg), "kr_kw": price,
-                             "cost_kr": round(cost), "nth_w": top[-1][1] if len(top) >= n else 0}
-            out["total_kr"] += cost
-        out["total_kr"] = round(out["total_kr"])
-        out["n"] = n
-        return out
-
     def to_dict(self) -> dict:
-        return {"days": self.days, "cats": self.cats}
+        return {"days": self.days}
 
 
 # ---------------------------------------------------------------- beslut för just nu
