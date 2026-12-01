@@ -1,5 +1,11 @@
 # Ändringslogg
 
+## 1.4.0
+- Ny graf **Plan kommande dygn** i översikten. Den visar de närmaste 24 timmarna som ett band med planerat läge
+  (ladda, självförbrukning, håll, urladda) och en kurva med batteriets beräknade laddnivå.
+  Håll muspekaren över grafen för att se tid, läge, pris och laddnivå. Beräkningen bygger på uppskattad förbrukning
+  och tar inte med solproduktion.
+
 ## 1.3.1
 - Startgränsen för toppkapning justeras direkt på effektkortet i översikten (knappar, reglage eller inmatning).
   Ändringen skrivs till växelriktaren inom några sekunder, oavsett läge. Kortet visar också växelriktarens nuvarande värde.

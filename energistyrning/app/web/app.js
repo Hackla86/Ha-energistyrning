@@ -115,6 +115,7 @@ function renderStatus() {
   renderPeak(s);
   renderEv(s);
   renderChart(s);
+  renderForecast(s);
   renderLog($("#logShort"), s.log || [], 5);
   if (state.tab === "log") renderLog($("#logFull"), s.log || [], 200);
   $("#flowTime").textContent = "Uppdaterad " + hhmm(s.now) + s.now.slice(16, 19);
@@ -427,6 +428,96 @@ function renderEv(s) {
 }
 
 /* ---------------------------------------------------------------- diagram */
+/* Plan kommande dygn: lägesband + beräknad laddnivå */
+function renderForecast(s) {
+  const HORIZON = 24 * 3600 * 1000;
+  const now = Date.parse(s.now);
+  const slots = (s.plan || []).filter((p) => p.action && Date.parse(p.end) > now && Date.parse(p.start) < now + HORIZON);
+  $("#fcLegend").innerHTML = [["charge", "Ladda"], ["self_consumption", "Självförbrukning"], ["hold", "Håll"], ["discharge", "Urladda"]]
+    .map(([k, l]) => `<span><i style="background:${MODE[k].color}"></i>${l}</span>`).join("") +
+    `<span><i style="background:var(--battery);height:3px;border-radius:2px"></i>Laddnivå</span>` +
+    `<span><i class="line" style="border-color:var(--warn)"></i>Effektreserv</span>`;
+  if (!slots.length || s.live.soc === null) {
+    $("#fcChart").innerHTML = `<div class="empty">${!slots.length ? "Ingen plan ännu – elpriser saknas." : "Batteriets laddnivå saknas."}</div>`;
+    return;
+  }
+  const W = 1000, H = 240, pl = 46, pr = 8, bandY = 6, bandH = 30, pt = 52, pb = 30;
+  const t0 = now, t1 = Math.min(now + HORIZON, Date.parse(slots[slots.length - 1].end));
+  const X = (ms) => pl + ((Math.max(t0, Math.min(t1, ms)) - t0) / (t1 - t0)) * (W - pl - pr);
+  const Y = (v) => pt + (1 - v / 100) * (H - pt - pb);
+
+  let g = "";
+  for (const v of [0, 25, 50, 75, 100]) {
+    g += `<line class="gridline" x1="${pl}" x2="${W - pr}" y1="${Y(v)}" y2="${Y(v)}"/>` +
+      `<text class="axis" x="${pl - 8}" y="${Y(v) + 4}" text-anchor="end">${v} %</text>`;
+  }
+  // Lägesband – sammanhängande perioder med samma läge slås ihop
+  let band = "";
+  const runs = [];
+  slots.forEach((p, i) => {
+    const last = runs[runs.length - 1];
+    if (last && last.action === p.action) { last.end = p.end; last.to = i; } else runs.push({ action: p.action, start: p.start, end: p.end, from: i, to: i });
+  });
+  runs.forEach((r) => {
+    const x0 = X(Date.parse(r.start)), x1 = X(Date.parse(r.end)), w = Math.max(1, x1 - x0 - 1.5);
+    band += `<rect x="${x0}" y="${bandY}" width="${w}" height="${bandH}" rx="6" fill="${MODE[r.action].color}" opacity=".9"/>`;
+    const label = MODE[r.action].label;
+    if (w > label.length * 6.6 + 16) band += `<text x="${x0 + w / 2}" y="${bandY + bandH / 2 + 4}" text-anchor="middle" font-size="11.5" font-weight="600" fill="#fff">${esc(label)}</text>`;
+    else if (w > 44) band += `<text x="${x0 + w / 2}" y="${bandY + bandH / 2 + 4}" text-anchor="middle" font-size="10.5" font-weight="600" fill="#fff">${hhmm(r.start)}</text>`;
+  });
+  // Laddnivå
+  const pts = [[X(now), Y(s.live.soc)]];
+  slots.forEach((p) => { if (p.soc !== null && p.soc !== undefined) pts.push([X(Date.parse(p.end)), Y(p.soc)]); });
+  const path = pts.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`).join("");
+  const area = `${path}L${pts[pts.length - 1][0].toFixed(1)},${Y(0)}L${pts[0][0].toFixed(1)},${Y(0)}Z`;
+  const lim = s.soc_limits || {};
+  let lines = "";
+  if (lim.reserve) lines += `<line x1="${pl}" x2="${W - pr}" y1="${Y(lim.reserve)}" y2="${Y(lim.reserve)}" stroke="var(--warn)" stroke-width="1.5" stroke-dasharray="6 5"/>`;
+  lines += `<path d="${area}" fill="var(--battery)" opacity=".12"/>` +
+    `<path d="${path}" fill="none" stroke="var(--battery)" stroke-width="2.5" stroke-linejoin="round"/>` +
+    `<circle cx="${pts[0][0]}" cy="${pts[0][1]}" r="4.5" fill="var(--battery)"/>`;
+  const endSoc = slots[slots.length - 1].soc;
+  if (endSoc !== null && endSoc !== undefined) {
+    const [ex, ey] = pts[pts.length - 1];
+    lines += `<text x="${ex - 4}" y="${ey - 8}" text-anchor="end" font-size="11" font-weight="700" fill="var(--battery)">${nf(endSoc)} %</text>`;
+  }
+  // Tidsaxel
+  let labels = "";
+  slots.forEach((p, i) => {
+    const hh = p.start.slice(11, 13), mm = p.start.slice(14, 16);
+    if (mm !== "00" || Date.parse(p.start) <= now || Number(hh) % 3 !== 0) return;
+    const x = X(Date.parse(p.start));
+    if (x - pl < 40) return; // krockar med "Nu"
+    const midnight = hh === "00";
+    labels += `<text class="axis" x="${x}" y="${H - 10}" text-anchor="middle" ${midnight ? 'font-weight="700"' : ""}>${midnight ? "Imorgon" : hh}</text>`;
+    if (midnight) g += `<line class="gridline" x1="${x}" x2="${x}" y1="${bandY}" y2="${H - pb}" stroke-dasharray="4 4"/>`;
+  });
+  labels += `<text class="axis" x="${pl}" y="${H - 10}" text-anchor="start" font-weight="700">Nu</text>`;
+  // Osynliga träffytor för tooltip
+  let hits = "";
+  slots.forEach((p, i) => {
+    const x0 = X(Date.parse(p.start)), x1 = X(Date.parse(p.end));
+    hits += `<rect data-i="${i}" x="${x0}" y="0" width="${Math.max(1, x1 - x0)}" height="${H - pb}" fill="transparent"/>`;
+  });
+  $("#fcChart").innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${g}${band}${lines}${labels}<line id="fcCursor" y1="${bandY}" y2="${H - pb}" stroke="var(--text)" stroke-width="1" opacity="0"/>${hits}</svg>`;
+  const svg = $("#fcChart svg");
+  svg.addEventListener("mousemove", (e) => {
+    const r = e.target.closest("rect[data-i]");
+    const tip = $("#tooltip");
+    if (!r) { tip.className = "tooltip"; return; }
+    const p = slots[Number(r.dataset.i)];
+    const cur = $("#fcCursor");
+    const cx = X(Date.parse(p.end)); cur.setAttribute("x1", cx); cur.setAttribute("x2", cx); cur.setAttribute("opacity", ".35");
+    tip.innerHTML = `<b>${hhmm(p.start)}–${hhmm(p.end)}</b> ${p.start.slice(0, 10) !== s.now.slice(0, 10) ? "imorgon" : ""}<br>` +
+      `${MODE[p.action].label} · ${fmtPrice(p.price)} ${esc(s.price.unit || "")}<br>` +
+      (p.soc !== null && p.soc !== undefined ? `Laddnivå därefter ca ${nf(p.soc)} %` : "");
+    tip.style.left = Math.min(window.innerWidth - 210, e.clientX + 14) + "px";
+    tip.style.top = e.clientY + 14 + "px";
+    tip.className = "tooltip show";
+  });
+  svg.addEventListener("mouseleave", () => { $("#tooltip").className = "tooltip"; $("#fcCursor").setAttribute("opacity", "0"); });
+}
+
 function renderChart(s) {
   const plan = s.plan || [];
   const legend = [["charge", "Ladda"], ["self_consumption", "Självförbrukning"], ["hold", "Håll"], ["discharge", "Urladda"]]

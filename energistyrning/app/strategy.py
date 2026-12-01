@@ -277,6 +277,40 @@ def build_plan(slots: list[Slot], now: datetime, soc: float | None, target: floa
     return plan
 
 
+def project_soc(plan: Plan, now: datetime, soc: float | None, s: dict, tz: tzinfo) -> dict[int, float]:
+    """Uppskattad laddnivå i slutet av varje kommande period om planen följs (index -> %).
+
+    Förenklad: laddning med planerad effekt, självförbrukning med uppskattad förbrukning
+    ner till effektreserven, ingen solproduktion.
+    """
+    if plan.cur is None or soc is None:
+        return {}
+    cap = float(s["battery_capacity_kwh"])
+    charge_eff = math.sqrt(max(0.5, float(s["round_trip_eff"]) / 100.0))
+    reserve, load = float(s["reserve_soc"]), float(s["est_load_w"])
+    level = float(soc)
+    out: dict[int, float] = {}
+    for k in range(plan.cur, len(plan.slots)):
+        sl = plan.slots[k]
+        hours = (sl.end - max(sl.start, now)).total_seconds() / 3600
+        local = sl.start.astimezone(tz)
+        if sl.action == CHARGE:
+            power = charge_power_at(local, s)
+            limit = peak_limit_at(local, s)
+            if limit > 0:
+                power = min(power, limit - load - float(s["charge_margin_w"]))
+            if level < plan.target_soc:
+                level = min(plan.target_soc, level + max(0.0, power) / 1000 * hours * charge_eff / cap * 100)
+        elif sl.action == SELF and level > reserve:
+            level = max(reserve, level - load / 1000 * hours / cap * 100)
+        elif sl.action == DISCHARGE:
+            floor = float(s["sell_min_soc"])
+            if level > floor:
+                level = max(floor, level - float(s["max_discharge_w"]) / 1000 * hours / cap * 100)
+        out[k] = round(level, 1)
+    return out
+
+
 # ---------------------------------------------------------------- effekttoppar
 
 class PeakTracker:

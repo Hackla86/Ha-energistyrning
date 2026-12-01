@@ -403,3 +403,18 @@ def test_ev_hold_works_when_charger_not_controlled():
     s["ev_hold_battery"] = False
     d = st.decide(at(18, 5), plan, st.Live(soc=80, load_w=12000, pv_w=0, ev_w=11000, ev_status="Charging"), s, TZ)
     assert d.mode == st.SELF
+
+
+def test_project_soc_follows_plan():
+    s = S(peak_enabled=False, battery_capacity_kwh=10, reserve_soc=25, est_load_w=1000,
+          charge_power_night_w=5000, round_trip_eff=100)
+    plan = st.build_plan(day_slots(WINTER), at(0), soc=30, target=100, s=s, tz=TZ)
+    proj = st.project_soc(plan, at(0), 30, s, TZ)
+    assert proj[plan.cur] >= 25
+    charged = [k for k in proj if plan.slots[k].action == st.CHARGE]
+    assert charged and max(proj.values()) <= 100
+    for k in proj:  # aldrig under reserven av självförbrukning
+        assert proj[k] >= 25 - 1e-9
+    held = [k for k in proj if plan.slots[k].action == st.HOLD and k - 1 in proj]
+    assert all(proj[k] == proj[k - 1] for k in held)
+    assert st.project_soc(plan, at(0), None, s, TZ) == {}

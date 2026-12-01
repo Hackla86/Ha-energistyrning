@@ -653,7 +653,8 @@ class Controller:
         price_info = st.price_threshold_info(plan.slots, s, self.tz, local.date()) if plan.slots else {}
         cur = plan.current
         nb = plan.next_block()
-        shown = [x for x in plan.slots if x.start.astimezone(self.tz).date() >= local.date()]
+        shown_idx = [i for i, x in enumerate(plan.slots) if x.start.astimezone(self.tz).date() >= local.date()]
+        soc_proj = st.project_soc(plan, now, live.soc, s, self.tz)
         return {
             "ready": True,
             "version": self.version,
@@ -698,7 +699,9 @@ class Controller:
                 "next_expensive": plan.slots[nb.start].start.astimezone(self.tz).isoformat() if nb else None,
             },
             "plan": [{"start": x.start.astimezone(self.tz).isoformat(), "end": x.end.astimezone(self.tz).isoformat(),
-                      "price": round(x.price, 4), "level": x.level, "action": x.action} for x in shown],
+                      "price": round(x.price, 4), "level": x.level, "action": x.action, "soc": soc_proj.get(i)}
+                     for i in shown_idx for x in (plan.slots[i],)],
+            "soc_limits": {"reserve": s["reserve_soc"], "min": s["min_soc"]},
             "peak": {
                 "enabled": bool(s["peak_enabled"]),
                 "shave": self._peak_shave(),

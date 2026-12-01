@@ -32,7 +32,7 @@ efter elpris, effekttariff och solprognos. All text i GUI och loggar är på sve
   eller `podman build -t energistyrning-test energistyrning && podman run --rm -p 8099:8099 -e DEMO=1 -e DATA_DIR=/tmp/demo energistyrning-test`.
 - Vid ändring: höj `version` i `energistyrning/config.yaml` **och** `VERSION` i `app/main.py`, uppdatera `CHANGELOG.md`, så kan användaren klicka Uppdatera i HA.
 - Tillägget startar i simuleringsläge – säkerhet först, styr aldrig invertern utan att användaren bett om det.
-- Status 2026-12-01: version 1.3.1. Toppkapning via växelriktaren och elbil utan laddströmsstyrning.
+- Status 2026-12-01: version 1.4.0 (graf Plan kommande dygn, `st.project_soc`). Nordpool-sensorn har additional_costs 0.402 kr inkl. moms så att den matchar Greenely (verifierat vid ett tillfälle). Toppkapning via växelriktaren och elbil utan laddströmsstyrning.
   Ej verifierat mot användarens riktiga HA: mkaisers exakta entitetsnamn, Solcast-attribut, aarch64-bygge.
 
 ## Effekttoppar (från 1.3.0)

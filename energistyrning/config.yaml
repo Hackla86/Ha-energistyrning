@@ -1,5 +1,5 @@
 name: Energistyrning
-version: "1.3.1"
+version: "1.4.0"
 slug: energistyrning
 description: Styr hembatteriet efter elpris, effekttariff och solprognos
 url: https://github.com/Hackla86/ha-energistyrning
