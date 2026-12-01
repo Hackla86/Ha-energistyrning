@@ -1,5 +1,11 @@
 # Ändringslogg
 
+## 1.3.1
+- Startgränsen för toppkapning justeras direkt på effektkortet i översikten (knappar, reglage eller inmatning).
+  Ändringen skrivs till växelriktaren inom några sekunder, oavsett läge. Kortet visar också växelriktarens nuvarande värde.
+- Laddström kan nu vara en sensor (t.ex. `sensor.goe_…_amp`) och visas vid elbilen i energiflödet och på elbilskortet.
+  För att tillägget ska styra laddströmmen krävs fortfarande reglaget `number.goe_…_amp`.
+
 ## 1.3.0
 - **Effekttoppar kapas nu av växelriktaren.** Självförbrukning körs med en egen scen (mkaiser:
   `scene.self_consumption_mode_max_battery_discharge`), och startgränsen för urladdning

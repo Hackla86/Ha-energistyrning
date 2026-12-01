@@ -41,6 +41,8 @@ Toppkapningen sköts av växelriktaren själv. När *Kapa effekttoppar med batte
 självförbrukningsläget med scenen `scene.self_consumption_mode_max_battery_discharge`, och tillägget sätter
 `number.battery_discharging_start_power` till den effekt du väljer (0–1500 W). Batteriet tar då över först
 när huset drar mer än startgränsen. Värdet skrivs efter att scenen har aktiverats.
+Startgränsen kan också justeras direkt på effektkortet i översikten. Den skrivs till växelriktaren inom några
+sekunder i alla lägen, men inte i simuleringsläge.
 Stänger du av funktionen används den vanliga självförbrukningsscenen och startgränsen lämnas orörd.
 
 Nätladdningen begränsas automatiskt: `laddeffekt ≤ effektgräns − husets förbrukning − marginal`.
@@ -73,6 +75,7 @@ Laddboxen sköter själv när och hur bilen laddas. Välj entiteter under **Enhe
 (knappen *Hitta …* hittar go-e och Polestar):
 
 - **Laddboxens effekt**: `sensor.goe_<serienr>_nrg_11` (Power total). Visas i energiflödet.
+- **Laddström** (valfri): en sensor med laddströmmen i A visas vid bilen.
 - **Bilens status**: `sensor.goe_<serienr>_car_value` (Car state). Bilen räknas som laddande när statusen är
   *Charging* eller effekten är över 500 W. Då hålls hembatteriet (kräver scen för *Håll batteri*).
 

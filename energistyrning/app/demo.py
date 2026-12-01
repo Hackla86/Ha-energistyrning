@@ -152,6 +152,7 @@ class FakeHA:
                      name="Forced charge/discharge power", min=0, max=5000, step=10),
             self._st("input_boolean.energistyrning", self.enable, name="Energistyrning på/av"),
             self._st("sensor.goe_123456_nrg_11", round(self._ev), "W", name="go-e Power total"),
+            self._st("sensor.goe_123456_amp", round(self._ev / 690, 1) if self._ev else 0, "A", name="go-e Ampere"),
             self._st("number.goe_123456_amp", self.ev_amp, "A", name="go-e Requested current", min=6, max=16, step=1),
             self._st("sensor.goe_123456_car_value", "Charging" if self._ev > 0 else "Complete", name="go-e Car state"),
             self._st("sensor.polestar_2_battery_charge_level", round(self.car_soc), "%", name="Polestar 2 Battery charge level"),

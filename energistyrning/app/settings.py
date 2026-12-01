@@ -247,8 +247,9 @@ SECTIONS = [
             _entity("ent_ev_power", "Laddboxens effekt", POWER_SENSOR, "go-e: 'Power total' (sensor.goe_…_nrg_11)."),
             _entity("ent_ev_status", "Bilens status", POWER_SENSOR,
                     "go-e: 'Car state' (sensor.goe_…_car_value). Visar om bilen laddar."),
-            _entity("ent_ev_current", "Laddström", NUMBER_DOMAINS,
-                    "Behövs bara om tillägget ska styra laddströmmen. go-e: 'Requested current' (number.goe_…_amp)."),
+            _entity("ent_ev_current", "Laddström", NUMBER_DOMAINS + POWER_SENSOR,
+                    "En sensor visar laddströmmen vid bilen. Ska tillägget styra laddströmmen krävs reglaget "
+                    "number.goe_…_amp (Requested current)."),
             _entity("ent_ev_control", "Start/stopp av laddning", EV_CONTROL_DOMAINS,
                     "go-e: 'Force state' (select.goe_…_frc). Går även med en brytare (switch/input_boolean)."),
             _show_if_select(_option("ev_pause_option", "…värde för PAUSA", "ent_ev_control",
@@ -293,7 +294,7 @@ SUGGESTIONS = {
 SUGGEST_PATTERNS = {
     "ent_ev_power": [r"^sensor\.goe_\w+_nrg_11$", r"^sensor\.goe_\w+_power\w*$"],
     "ent_ev_status": [r"^sensor\.goe_\w+_car_value$"],
-    "ent_ev_current": [r"^number\.goe_\w+_amp$"],
+    "ent_ev_current": [r"^sensor\.goe_\w+_amp$", r"^number\.goe_\w+_amp$"],
     "ent_ev_control": [r"^select\.goe_\w+_frc$"],
     "ent_ev_soc": [r"^sensor\.polestar_\w*battery_charge_level$", r"^sensor\.polestar_\w*_soc$"],
 }

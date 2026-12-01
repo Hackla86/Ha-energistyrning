@@ -14,7 +14,7 @@ import re
 
 from .settings import GOE_FRC_LABELS, SECTIONS, SUGGEST_PATTERNS, SUGGESTIONS, SettingsStore, guess_ev_options
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 WEB_DIR = os.path.join(os.path.dirname(__file__), "web")
 INGRESS_IPS = {"172.30.32.2", "127.0.0.1", "::1"}
 
@@ -69,6 +69,20 @@ async def post_settings(request):
         return web.json_response({"errors": errors}, status=400)
     await ctl.settings_changed()
     return web.json_response({"ok": True, "values": request.app["settings"].values})
+
+
+async def post_start_power(request):
+    """Snabbjustering av toppkapningens startgräns från översikten (utan att lägesbytet startas om)."""
+    body = await _body(request)
+    ctl = _ctl(request)
+    async with ctl.lock:
+        errors = request.app["settings"].update({"discharge_start_w": body.get("watts")})
+        if not errors:
+            ctl.add_log(f"Startgräns för toppkapning ändrad till {request.app['settings']['discharge_start_w']} W")
+    if errors:
+        return web.json_response({"errors": errors}, status=400)
+    ctl.wake.set()
+    return web.json_response({"ok": True, "watts": request.app["settings"]["discharge_start_w"]})
 
 
 async def get_entities(request):
@@ -185,6 +199,7 @@ def create_app() -> web.Application:
     app.router.add_get("/api/status", get_status)
     app.router.add_get("/api/settings", get_settings)
     app.router.add_post("/api/settings", post_settings)
+    app.router.add_post("/api/start_power", post_start_power)
     app.router.add_get("/api/entities", get_entities)
     app.router.add_post("/api/suggest", post_suggest)
     app.router.add_post("/api/enabled", post_enabled)

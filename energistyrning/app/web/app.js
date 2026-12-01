@@ -301,7 +301,7 @@ function renderFlow(live) {
     setFlow("car", ew, true);
     text("#pf-v-car", abs(ew));
     text("#pf-l-car", "Elbil" + (ev.soc != null ? ` · ${nf(ev.soc)} %` : "") +
-      (ev.paused ? " · pausad" : ev.charging ? " · laddar" : ""));
+      (ev.paused ? " · pausad" : ev.charging ? (ev.amps ? ` · ${nf(ev.amps)} A` : " · laddar") : ""));
   }
 }
 
@@ -341,13 +341,70 @@ function renderPeak(s) {
   let badge = `<span class="level normal">Ingen gräns</span>`;
   if (pk.enabled && limit > 0) badge = pk.active ? `<span class="level active">Över gräns</span>` : `<span class="level ok">Under gräns</span>`;
   const shave = pk.shave ? `Toppkapning: batteriet tar över vid ${fmtW(pk.start_w)}` : "Toppkapning av";
-  $("#peakCard").innerHTML = `
+  renderPeakCtl(pk);
+  $("#peakBody").innerHTML = `
     <div class="kpi-top"><div class="kpi-title">${svgIcon("peak")}Effekttariff</div>${badge}</div>
     <div class="kpi-value">${metric === null || metric === undefined ? "–" : fmtW(metric)}<small>/ ${limit > 0 ? fmtW(limit) : "ingen gräns"}</small></div>
     <div class="bar"><i style="width:${pct}%;background:${color}"></i></div>
     <div class="kpi-foot"><span>${what}</span><span>Husets behov ${fmtW(net)}</span></div>
-    <div class="kpi-foot"><span>${shave}</span></div>
+    ${pk.shave ? "" : `<div class="kpi-foot"><span>${shave}</span></div>`}
     <div class="kpi-foot"><span>${top ? "Månadens toppar: " + top : "Inga toppar registrerade ännu denna månad"}</span></div>`;
+}
+
+/* Snabbjustering av startgränsen – byggs en gång så att den inte nollställs vid varje uppdatering */
+const START_MIN = 0, START_MAX = 1500, START_STEP = 50;
+let startBusy = false, startTimer = null;
+function renderPeakCtl(pk) {
+  const box = $("#peakCtl");
+  box.hidden = !pk.shave;
+  if (!pk.shave) return;
+  if (!box.firstChild) {
+    box.className = "start-ctl";
+    box.innerHTML = `
+      <div class="start-label">Startgräns<small>batteriet tar över vid</small></div>
+      <div class="stepper">
+        <button type="button" class="btn sm" data-d="-1" aria-label="Sänk">−</button>
+        <input type="number" id="startInput" min="${START_MIN}" max="${START_MAX}" step="${START_STEP}" inputmode="numeric">
+        <span class="unit">W</span>
+        <button type="button" class="btn sm" data-d="1" aria-label="Höj">+</button>
+      </div>
+      <input type="range" id="startRange" min="${START_MIN}" max="${START_MAX}" step="${START_STEP}">
+      <div class="start-actual" id="startActual"></div>`;
+    const inp = $("#startInput"), rng = $("#startRange");
+    const set = (v, now) => {
+      v = Math.max(START_MIN, Math.min(START_MAX, Math.round(Number(v) / START_STEP) * START_STEP));
+      if (!Number.isFinite(v)) return;
+      inp.value = v; rng.value = v;
+      startBusy = true;
+      clearTimeout(startTimer);
+      startTimer = setTimeout(() => saveStart(v), now ? 0 : 700);
+    };
+    box.querySelectorAll("[data-d]").forEach((b) =>
+      b.addEventListener("click", () => set(Number(inp.value) + Number(b.dataset.d) * START_STEP)));
+    rng.addEventListener("input", () => { inp.value = rng.value; startBusy = true; clearTimeout(startTimer); });
+    rng.addEventListener("change", () => set(rng.value, true));
+    inp.addEventListener("change", () => set(inp.value, true));
+    inp.addEventListener("focus", () => { startBusy = true; });
+    inp.addEventListener("blur", () => { if (!startTimer) startBusy = false; });
+  }
+  if (!startBusy) { $("#startInput").value = pk.start_w; $("#startRange").value = pk.start_w; }
+  const act = pk.start_actual;
+  const dry = state.status && state.status.dry_run;
+  $("#startActual").textContent = act === null || act === undefined ? "" :
+    `Växelriktaren just nu: ${fmtW(act)}` + (dry && Math.round(act) !== pk.start_w ? " · skrivs inte i simuleringsläge" : "");
+}
+async function saveStart(v) {
+  try {
+    const res = await api("api/start_power", { watts: v });
+    if (state.saved) { state.saved.discharge_start_w = res.watts; if (state.draft) state.draft.discharge_start_w = res.watts; }
+    toast(`Startgräns ${res.watts} W sparad`);
+    setTimeout(refresh, 800);
+  } catch (e) {
+    toast("Kunde inte spara startgränsen: " + ((e.data && e.data.errors && e.data.errors.discharge_start_w) || e.message), true);
+  } finally {
+    startTimer = null;
+    if (document.activeElement !== $("#startInput")) startBusy = false;
+  }
 }
 
 function renderEv(s) {
@@ -355,7 +412,7 @@ function renderEv(s) {
   const ev = s.ev;
   card.hidden = !ev;
   if (!ev) return;
-  const a = ev.set_a ?? ev.desired_a;
+  const a = ev.enabled ? (ev.set_a ?? ev.desired_a) : (ev.amps != null ? Math.round(ev.amps * 10) / 10 : null);
   let badge = `<span class="level normal">–</span>`;
   if (ev.paused) badge = `<span class="level active">Pausad</span>`;
   else if (ev.charging) badge = `<span class="level ok">Laddar</span>`;
@@ -363,7 +420,7 @@ function renderEv(s) {
   const pct = a ? Math.min(100, (a / ev.max_a) * 100) : 0;
   card.innerHTML = `
     <div class="kpi-top"><div class="kpi-title">${svgIcon("car")}Elbil</div>${badge}</div>
-    <div class="kpi-value">${ev.power === null ? "–" : fmtW(ev.power)}<small>${a ? "· " + (ev.paused ? "paus" : a + " A") : ""}</small></div>
+    <div class="kpi-value">${ev.power === null ? "–" : fmtW(ev.power)}<small>${a ? "· " + (ev.paused ? "paus" : nf(a, Number.isInteger(a) ? 0 : 1) + " A") : ""}</small></div>
     ${ev.enabled ? `<div class="bar"><i style="width:${ev.paused ? 0 : pct}%;background:var(--car)"></i></div>` : ""}
     <div class="kpi-foot"><span>${esc(ev.reason || "")}</span></div>
     <div class="kpi-foot"><span>${ev.soc != null ? "Bilens laddnivå " + nf(ev.soc) + " %" : ""}</span><span>Max ${ev.max_a} A</span></div>`;

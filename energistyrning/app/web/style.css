@@ -316,3 +316,16 @@ select:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 .tooltip.show { opacity: .96; }
 #settings-entities { columns: auto; display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 18px; align-items: start; }
 #settings-entities .card { margin-bottom: 0; }
+
+/* ---------- snabbjustering av toppkapning ---------- */
+#peakCard { gap: 14px; }
+.start-ctl { border-top: 1px solid var(--line); padding-top: 12px; display: grid; grid-template-columns: 1fr auto; gap: 8px 12px; align-items: center; }
+.start-ctl[hidden] { display: none; }
+.start-label { font-size: 13px; font-weight: 600; }
+.stepper { display: flex; align-items: center; gap: 6px; }
+.stepper input { width: 76px; text-align: right; padding: 6px 8px; }
+.stepper .unit { font-size: 12px; color: var(--muted); }
+.stepper .btn { width: 30px; justify-content: center; padding: 5px 0; }
+#startRange { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); }
+.start-actual { grid-column: 1 / -1; font-size: 12px; color: var(--muted); min-height: 1em; }
+.start-label small { display: block; font-size: 11px; font-weight: 500; color: var(--muted); }

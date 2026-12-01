@@ -65,7 +65,7 @@ def test_enabled_activates_scene_once(tmp_path):
 
 
 def test_min_mode_time_blocks_flapping(tmp_path):
-    ha, ctl = make(tmp_path, dry_run=False, min_mode_time_s=600)
+    ha, ctl = make(tmp_path, dry_run=False, min_mode_time_s=600, peak_shave_enabled=False)
     ctl.enabled = True
     ctl.applied_mode = st.HOLD
     ctl.mode_since = datetime.now(timezone.utc)
@@ -78,7 +78,7 @@ def test_min_mode_time_blocks_flapping(tmp_path):
 
 
 def test_charge_power_written_before_scene(tmp_path):
-    ha, ctl = make(tmp_path, dry_run=False)
+    ha, ctl = make(tmp_path, dry_run=False, peak_shave_enabled=False)
     ctl.enabled = True
     state = {"attributes": {"unit_of_measurement": "W", "min": 0, "max": 5000, "step": 10}}
     run(ctl._apply(st.Decision(st.CHARGE, "billigt", charge_w=3217), datetime.now(timezone.utc),
@@ -220,11 +220,36 @@ def test_peak_shave_disabled_leaves_start_power_alone(tmp_path):
     assert ha.calls == [("scene", "turn_on", {"entity_id": "scene.batteri_sjalvforbrukning"})]
 
 
-def test_start_power_not_written_in_other_modes(tmp_path):
-    ha, ctl = make(tmp_path, dry_run=False)
+def test_start_power_written_directly_in_other_modes(tmp_path):
+    ha, ctl = make(tmp_path, dry_run=False, discharge_start_w=700)
     ctl.enabled = True
     run(ctl._apply(st.Decision(st.HOLD, "test"), datetime.now(timezone.utc), {}))
-    assert not [c for c in ha.calls if "discharging_start" in str(c)]
+    starts = [c for c in ha.calls if "discharging_start" in str(c)]
+    assert len(starts) == 1 and starts[0][2]["value"] == 700.0
+    # Ändrad i GUI:t – skrivs nästa cykel utan att scenen aktiveras igen
+    ctl.settings.update({"discharge_start_w": 900})
+    n = len(ha.calls)
+    run(ctl._apply(st.Decision(st.HOLD, "test"), datetime.now(timezone.utc), {}))
+    assert ha.calls[n:] == [("number", "set_value", {"entity_id": "number.battery_discharging_start_power", "value": 900.0})]
+
+
+def test_start_power_written_even_while_mode_change_waits(tmp_path):
+    ha, ctl = make(tmp_path, dry_run=False, min_mode_time_s=600, discharge_start_w=600)
+    ctl.enabled = True
+    ctl.applied_mode = st.HOLD
+    ctl.mode_since = datetime.now(timezone.utc)
+    run(ctl._apply(st.Decision(st.SELF, "test"), datetime.now(timezone.utc), {}))
+    assert ctl.pending == st.SELF
+    assert [c[2]["value"] for c in ha.calls if "discharging_start" in str(c)] == [600.0]
+
+
+def test_ev_current_sensor_is_shown_but_never_written(tmp_path):
+    ha, ctl = make(tmp_path, dry_run=False, ev_enabled=True, ent_ev_current="sensor.goe_123456_amp")
+    ctl.enabled = True
+    run(ctl.cycle())
+    assert ctl.status["ev"]["amps"] is not None
+    assert not [c for c in ha.calls if c[1] == "set_value" and "goe" in str(c)]
+    assert any("number.goe" in w for w in ctl.status["warnings"])
 
 
 def test_car_charging_holds_battery_without_controlling_charger(tmp_path):
