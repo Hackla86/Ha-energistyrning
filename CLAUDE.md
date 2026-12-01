@@ -20,7 +20,7 @@ efter elpris, effekttariff och solprognos. All text i GUI och loggar är på sve
 
 ## Struktur
 - `energistyrning/app/settings.py` – alla inställningar. Nytt fält här = syns automatiskt i GUI:t.
-- `energistyrning/app/strategy.py` – all beslutslogik (ren, testbar). Prioritet: manuellt > effekttopp > prisplan.
+- `energistyrning/app/strategy.py` – all beslutslogik (ren, testbar). Prioritet: manuellt > elbil laddar (håll) > prisplan.
 - `energistyrning/app/prices.py` – prislistor (Nordpool HACS, officiella Nord Pool, Entso-e …).
 - `energistyrning/app/forecast.py` – solprognos (Solcast P10/P50/P90, Forecast.Solar, egna sensorer).
 - `energistyrning/app/controller.py` – styrloopen mot HA. `ha_client.py` – REST/WebSocket.
@@ -32,10 +32,19 @@ efter elpris, effekttariff och solprognos. All text i GUI och loggar är på sve
   eller `podman build -t energistyrning-test energistyrning && podman run --rm -p 8099:8099 -e DEMO=1 -e DATA_DIR=/tmp/demo energistyrning-test`.
 - Vid ändring: höj `version` i `energistyrning/config.yaml` **och** `VERSION` i `app/main.py`, uppdatera `CHANGELOG.md`, så kan användaren klicka Uppdatera i HA.
 - Tillägget startar i simuleringsläge – säkerhet först, styr aldrig invertern utan att användaren bett om det.
-- Status 2026-11-30: version 1.2.2 publicerad. Innehåller elpris/effekt/solprognos (Solcast) och elbilsmodul.
+- Status 2026-12-01: version 1.3.0 (commit lokalt, push görs av användaren). Toppkapning via växelriktaren och elbil utan laddströmsstyrning.
   Ej verifierat mot användarens riktiga HA: mkaisers exakta entitetsnamn, Solcast-attribut, aarch64-bygge.
 
+## Effekttoppar (från 1.3.0)
+- Växelriktaren kapar själv. SELF-läget aktiverar `scene.self_consumption_mode_max_battery_discharge` (inställning `scene_peak`)
+  och skriver sedan `number.battery_discharging_start_power` (0–1500 W, `discharge_start_w`). Ordningen är scen först, sedan värdet.
+- Avstängd (`peak_shave_enabled`=false) → vanlig `scene_self_consumption`, startgränsen rörs inte (användarens val).
+- Ingen egen toppdetektering längre. `peak_enabled` + gränser dag/natt begränsar bara nätladdning och elbilsström.
+
 ## Elbil (go-e Charger V4, 3 faser + Polestar 2)
+- Användarens önskan: laddboxen sköter när och hur. Tillägget ska bara se till att bilen inte laddas från hembatteriet
+  (`ev_hold_battery` → HOLD, urgent) och visa bilen i energiflödet. `ev_enabled` = valfri laddströmsstyrning, avstängd från början.
+- Laddning känns igen på `sensor.goe_329756_car_value` ("Charging") eller effekten `sensor.goe_329756_nrg_11` > 500 W.
 - Integration: go-eCharger APIv2 Connect (marq24, domän goecharger_api2).
 - Entiteter: `sensor.goe_<sn>_nrg_11` (effekt W), `number.goe_<sn>_amp` (6–32 A), `select.goe_<sn>_frc`
   (Force state, råa värden "0"=Neutral/tillåt, "1"=Off/paus, "2"=On/tvinga – använd aldrig 2).

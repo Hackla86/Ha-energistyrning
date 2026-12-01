@@ -59,13 +59,13 @@ class Controller:
         self.override: dict | None = saved.get("override")
         self.log: deque = deque(saved.get("log", []), maxlen=200)
         self.tracker = st.PeakTracker(saved.get("peaks"))
-        self.peak = st.PeakShaver()
 
         self.applied_mode: str | None = None
         self.mode_since: datetime | None = None
         self.last_activation: datetime | None = None
         self.last_charge_w: int | None = None
         self.last_discharge_w: int | None = None
+        self.last_start_w: int | None = None
         self.pending: str | None = None
         self.decision: st.Decision | None = None
         self.ev: st.EVDecision | None = None
@@ -143,7 +143,8 @@ class Controller:
         s = self.settings.values
         keys = ["ent_soc", "ent_grid", "ent_grid_export", "ent_battery", "ent_battery_charge",
                 "ent_pv", "ent_load", "ent_solar_today", "ent_solar_tomorrow", "ent_enable",
-                "ent_charge_power", "ent_discharge_power", "ent_ev_power", "ent_ev_current", "ent_ev_soc", "ent_ev_control"]
+                "ent_charge_power", "ent_discharge_power", "ent_discharge_start",
+                "ent_ev_power", "ent_ev_status", "ent_ev_current", "ent_ev_soc", "ent_ev_control"]
         ids = {k: s[k] for k in keys if s.get(k)}
 
         async def one(eid):
@@ -180,7 +181,11 @@ class Controller:
         if load is None and grid is not None and batt is not None:
             load = max(0.0, grid + batt + (pv or 0.0))
         ev = _num_state(states.get("ent_ev_power"), "power") if s["ent_ev_power"] else None
-        return st.Live(soc=soc, grid_w=grid, battery_w=batt, pv_w=pv, load_w=load, ev_w=ev)
+        ev_status = (states.get("ent_ev_status") or {}).get("state") if s["ent_ev_status"] else None
+        if ev_status in UNAVAILABLE:
+            ev_status = None
+        return st.Live(soc=soc, grid_w=grid, battery_w=batt, pv_w=pv, load_w=load, ev_w=ev,
+                       ev_status=str(ev_status) if ev_status is not None else None)
 
     async def _refresh_prices(self, now: datetime, force: bool = False) -> None:
         s = self.settings.values
@@ -264,11 +269,19 @@ class Controller:
         errs = []
         if not s["ent_soc"]:
             errs.append("Välj sensor för batteriets laddnivå (SOC) under Enheter.")
-        if not s["scene_self_consumption"]:
+        if not self._self_scene():
             errs.append("Välj scen för självförbrukning under Enheter.")
         if s["peak_enabled"] and not s["ent_grid"] and not s["ent_load"]:
-            errs.append("Effektkapning kräver nätsensor eller förbrukningssensor.")
+            errs.append("Effektgränsen kräver nätsensor eller förbrukningssensor.")
         return errs
+
+    def _peak_shave(self) -> bool:
+        s = self.settings.values
+        return bool(s["peak_shave_enabled"] and s["scene_peak"])
+
+    def _self_scene(self) -> str:
+        s = self.settings.values
+        return s["scene_peak"] if self._peak_shave() else s["scene_self_consumption"]
 
     async def cycle(self) -> None:
         s = self.settings.values
@@ -291,13 +304,21 @@ class Controller:
         if self._price_error:
             warnings.append("Elpris: " + self._price_error)
 
+        if s["peak_shave_enabled"] and not s["scene_peak"]:
+            warnings.append("Toppkapning: välj scen för självförbrukning med toppkapning under Enheter "
+                            "(mkaiser: scene.self_consumption_mode_max_battery_discharge).")
+        elif s["peak_shave_enabled"] and not s["ent_discharge_start"]:
+            warnings.append("Toppkapning: välj startgräns för urladdning under Enheter "
+                            "(mkaiser: number.battery_discharging_start_power).")
+        if s["ev_hold_battery"] and (s["ent_ev_power"] or s["ent_ev_status"]) and not s["scene_hold"]:
+            warnings.append("Elbil: för att inte ladda bilen från hembatteriet behövs en scen för Håll batteri under Enheter.")
         if s["ent_soc"] and live.soc is None:
             errors.append(f"SOC-sensorn ({s['ent_soc']}) har inget värde.")
         for key, label in (("ent_grid", "Nät"), ("ent_battery", "Batteri"), ("ent_pv", "Sol")):
             if s[key] and states.get(key) is None:
                 warnings.append(f"{label}-sensorn {s[key]} kunde inte läsas.")
 
-        # Effektmätning
+        # Effektmätning (för visning – själva kapningen sköts av växelriktaren)
         window = int(s["peak_window"])
         self.tracker.add(local, live.grid_w, window or 60)
         limit = st.peak_limit_at(local, s)
@@ -309,7 +330,6 @@ class Controller:
             if live.ev_charging and not self._ev_can_pause():
                 net += int(s["ev_min_current"]) * st.ev_watts_per_amp(s)  # kan inte gå under lägsta ström
         metric = net if window == 0 else self.tracker.projected_w(local, window, net)
-        peak_active = self.peak.update(now, metric, limit, float(s["peak_hysteresis_w"]), float(s["peak_hold_s"]))
 
         # Plan
         solar_today = read_forecast(states.get("ent_solar_today"), s["solar_source"], s["solcast_scenario"])
@@ -328,9 +348,9 @@ class Controller:
                 self.save_state()
         override = self.override["mode"] if self.override else None
 
-        decision = st.decide(now, plan, live, s, self.tz, peak_active, override, available)
+        decision = st.decide(now, plan, live, s, self.tz, override, available)
         self.decision = decision
-        if plan.current is not None and decision is not None and not decision.peak:
+        if plan.current is not None and decision is not None:
             plan.current.action = decision.mode
 
         if self.enabled and not errors and decision is not None:
@@ -342,7 +362,7 @@ class Controller:
         self.ev = None
         if s["ev_enabled"]:
             if not s["ent_ev_current"] or not s["ent_ev_power"]:
-                warnings.append("Elbil: välj laddboxens effekt och laddström under Enheter.")
+                warnings.append("Elbil: för att styra laddströmmen behövs laddboxens effekt och laddström under Enheter.")
             else:
                 self.ev = st.ev_decide(local, live, s, decision, was_paused=bool(self.ev_paused))
                 if self.enabled and not errors:
@@ -352,13 +372,12 @@ class Controller:
         if _time.monotonic() - self._last_save > 300:
             self.save_state()
 
-        self.status = self._make_status(now, live, plan, target_note, limit, metric, window,
-                                        peak_active, errors, warnings)
+        self.status = self._make_status(now, live, plan, target_note, limit, metric, window, errors, warnings)
 
     # ------------------------------------------------------------ utförande
     async def _activate(self, mode: str, reason: str) -> bool:
         s = self.settings.values
-        eid = {st.CHARGE: s["scene_charge"], st.SELF: s["scene_self_consumption"],
+        eid = {st.CHARGE: s["scene_charge"], st.SELF: self._self_scene(),
                st.HOLD: s["scene_hold"], st.DISCHARGE: s["scene_discharge"]}.get(mode)
         if not eid:
             self.add_log(f"Ingen scen vald för {st.MODE_LABELS.get(mode, mode)}", "warning")
@@ -444,6 +463,15 @@ class Controller:
                     self.save_state()
                 self.last_activation = now
 
+        # Startgränsen skrivs efter scenen, så att scenen inte skriver över den
+        if d.mode == st.SELF and self._peak_shave() and s["ent_discharge_start"]:
+            target = int(s["discharge_start_w"])
+            if mode_changed or reassert or self.last_start_w != target:
+                if await self._set_number(s["ent_discharge_start"], target, states.get("ent_discharge_start")):
+                    if self.last_start_w != target:
+                        self.add_log(f"{prefix}Toppkapning: batteriet tar över när huset drar mer än {target} W")
+                    self.last_start_w = target
+
     async def _apply_ev(self, d: st.EVDecision, states: dict) -> None:
         s = self.settings.values
         prefix = "[Simulering] " if s["dry_run"] else ""
@@ -524,7 +552,7 @@ class Controller:
         self.mode_since = None
         self.last_charge_w = None
         self.last_discharge_w = None
-        self.peak = st.PeakShaver()
+        self.last_start_w = None
         if enabled:
             self.add_log(f"Systemet aktiverat ({source})")
         else:
@@ -580,7 +608,8 @@ class Controller:
     async def _publish(self, now: datetime) -> None:
         d = self.decision
         mode = (self.applied_mode or "unknown") if self.enabled else st.OFF
-        payload = (mode, d.reason if d else "", self.enabled, self.settings["dry_run"], self.peak.active)
+        payload = (mode, d.reason if d else "", self.enabled, self.settings["dry_run"],
+                   bool(self.settings["peak_shave_enabled"]))
         if payload == self._last_published and _time.monotonic() - self._last_publish < 300:
             return
         try:
@@ -591,7 +620,7 @@ class Controller:
                 "reason": payload[1],
                 "enabled": self.enabled,
                 "dry_run": payload[3],
-                "peak_active": payload[4],
+                "peak_shaving": payload[4],
             })
             self._last_published = payload
             self._last_publish = _time.monotonic()
@@ -599,7 +628,7 @@ class Controller:
             _LOG.debug("Kunde inte publicera status: %s", err)
 
     # ------------------------------------------------------------ status till GUI
-    def _make_status(self, now, live, plan, target_note, limit, metric, window, peak_active, errors, warnings):
+    def _make_status(self, now, live, plan, target_note, limit, metric, window, errors, warnings):
         s = self.settings.values
         local = now.astimezone(self.tz)
         d = self.decision
@@ -627,11 +656,14 @@ class Controller:
                 "enabled": bool(s["ev_enabled"]),
                 "power": live.ev_w,
                 "charging": live.ev_charging,
+                "status": live.ev_status,
+                "hold_battery": bool(s["ev_hold_battery"]),
                 "set_a": self.ev_set_a,
                 "desired_a": self.ev.current_a if self.ev else None,
                 "paused": self.ev.paused if self.ev else False,
                 "reason": self.ev.reason if self.ev else (
-                    "Styrning avstängd – slå på under Strategi → Elbil" if not s["ev_enabled"]
+                    ("Laddboxen sköter laddningen" + (" – hembatteriet används inte till bilen"
+                                                      if s["ev_hold_battery"] else "")) if not s["ev_enabled"]
                     else "Välj laddbox under Enheter"),
                 "available_w": self.ev.available_w if self.ev else None,
                 "min_a": s["ev_min_current"], "max_a": s["ev_max_current"],
@@ -650,7 +682,9 @@ class Controller:
                       "price": round(x.price, 4), "level": x.level, "action": x.action} for x in shown],
             "peak": {
                 "enabled": bool(s["peak_enabled"]),
-                "active": peak_active,
+                "shave": self._peak_shave(),
+                "start_w": int(s["discharge_start_w"]),
+                "active": bool(limit > 0 and metric is not None and metric > limit),
                 "limit": limit,
                 "metric": metric,
                 "window": window,

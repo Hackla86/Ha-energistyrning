@@ -89,21 +89,26 @@ SECTIONS = [
     },
     {
         "id": "peak", "title": "Effekttoppar", "icon": "peak", "group": "strategy",
-        "description": "Kapa effekttoppar för att hålla nere effektavgiften.",
+        "description": "Växelriktaren kapar topparna själv: i självförbrukningsläget tar batteriet över först när "
+                       "huset drar mer än startgränsen.",
         "fields": [
-            _bool("peak_enabled", "Kapa effekttoppar", True),
+            _bool("peak_shave_enabled", "Kapa effekttoppar med batteriet", True,
+                  "Självförbrukning körs då med scenen för toppkapning (max batteriurladdning) och startgränsen nedan. "
+                  "Av = den vanliga självförbrukningsscenen används och startgränsen i växelriktaren lämnas orörd."),
+            _show(_num("discharge_start_w", "Batteriet tar över när huset drar mer än", 500, 0, 1500, 50, "W",
+                       "Skrivs till växelriktarens startgräns för urladdning (mkaiser: battery discharging start power)."),
+                  peak_shave_enabled=True),
+            _bool("peak_enabled", "Effektgräns vid laddning från nät", True,
+                  "Laddning av hembatteriet från nät (och elbilen, om tillägget styr den) begränsas så att huset håller sig under gränsen."),
+            _show(_num("peak_limit_day_w", "Effektgräns dagtid", 5000, 0, 50000, 100, "W"), peak_enabled=True),
+            _show(_num("peak_limit_night_w", "Effektgräns nattetid", 8000, 0, 50000, 100, "W", "0 = ingen gräns nattetid."),
+                  peak_enabled=True),
+            _show(_num("charge_margin_w", "Säkerhetsmarginal", 300, 0, 5000, 50, "W",
+                       "Laddeffekten sänks automatiskt så att husets förbrukning + laddning håller sig under gränsen minus denna marginal."),
+                  peak_enabled=True),
             _select("peak_window", "Effekten mäts som", "60",
                     [("0", "Momentan effekt"), ("15", "Medel per kvart"), ("60", "Medel per timme")],
-                    "Välj samma som ditt elnätsbolag använder. Vid medelvärde jämförs prognosen för perioden mot gränsen."),
-            _num("peak_limit_day_w", "Effektgräns dagtid", 5000, 0, 50000, 100, "W"),
-            _num("peak_limit_night_w", "Effektgräns nattetid", 8000, 0, 50000, 100, "W", "0 = ingen kapning nattetid."),
-            _select("peak_action", "Vid effekttopp", "self_consumption",
-                    [("self_consumption", "Aktivera självförbrukning"), ("discharge", "Tvingad urladdning")]),
-            _num("peak_hysteresis_w", "Hysteres", 500, 0, 5000, 50, "W",
-                 "Toppkapningen avslutas först när effekten är så här mycket under gränsen."),
-            _num("peak_hold_s", "Minsta tid i toppkapning", 60, 0, 3600, 10, "s"),
-            _num("charge_margin_w", "Säkerhetsmarginal vid nätladdning", 300, 0, 5000, 50, "W",
-                 "Laddeffekten sänks automatiskt så att husets förbrukning + laddning håller sig under gränsen minus denna marginal."),
+                    "Välj samma som ditt elnätsbolag använder. Används för effektkortet och månadens toppar."),
         ],
     },
     {
@@ -112,7 +117,7 @@ SECTIONS = [
             _num("battery_capacity_kwh", "Användbar kapacitet", 9.6, 0.5, 200, 0.1, "kWh"),
             _num("target_soc", "Ladda från nät upp till", 100, 10, 100, 1, "%"),
             _num("reserve_soc", "Effektreserv", 25, 0, 100, 1, "%",
-                 "Under denna nivå används batteriet bara för att kapa effekttoppar."),
+                 "Under denna nivå hålls batteriet och sparas (används varken till prisplan eller toppkapning)."),
             _num("min_soc", "Lägsta nivå", 10, 0, 100, 1, "%", "Batteriet används aldrig under denna nivå."),
             _num("round_trip_eff", "Verkningsgrad tur och retur", 90, 50, 100, 1, "%"),
             _num("est_load_w", "Uppskattad förbrukning under dyra perioder", 1500, 0, 30000, 100, "W",
@@ -145,10 +150,14 @@ SECTIONS = [
     },
     {
         "id": "ev", "title": "Elbil", "icon": "car", "group": "strategy",
-        "description": "Laddboxens ström anpassas löpande så att huset + bilen håller sig under effektgränsen.",
+        "description": "Laddboxen sköter själv när och hur bilen laddas. Bilen syns i energiflödet när laddboxens effekt är vald under Enheter.",
         "fields": [
-            _bool("ev_enabled", "Styr elbilsladdningen", False,
-                  "Kräver att laddboxens effekt och laddström är valda under Enheter."),
+            _bool("ev_hold_battery", "Använd inte hembatteriet till elbilen", True,
+                  "Medan bilen laddar hålls hembatteriet (kräver scen för Håll batteri under Enheter). "
+                  "Laddning avgörs av bilens status och laddboxens effekt."),
+            _bool("ev_enabled", "Styr laddströmmen efter effektgränsen", False,
+                  "Av = laddboxen sköter laddningen helt själv. På = tillägget sänker laddströmmen eller pausar så att "
+                  "huset + bilen håller sig under effektgränsen. Kräver laddström under Enheter."),
             _show(_select("ev_phases", "Laddboxen laddar på", "3", [("3", "3 faser"), ("1", "1 fas")]), ev_enabled=True),
             _show(_num("ev_voltage", "Spänning", 230, 200, 250, 1, "V"), ev_enabled=True),
             _show(_num("ev_min_current", "Lägsta laddström", 6, 6, 16, 1, "A",
@@ -157,9 +166,6 @@ SECTIONS = [
                        "Laddboxens/säkringens gräns."), ev_enabled=True),
             _show(_select("ev_priority", "När både bil och hembatteri vill ladda från nät", "car",
                           [("car", "Bilen först"), ("battery", "Hembatteriet först")]), ev_enabled=True),
-            _show(_bool("ev_hold_battery", "Använd inte hembatteriet till bilen", True,
-                        "Medan bilen laddar hålls hembatteriet (kräver scen för Håll batteri). Effekttoppar från huset kapas fortfarande."),
-                  ev_enabled=True),
             _show(_num("ev_min_interval_s", "Minsta tid mellan höjningar av laddström", 30, 5, 600, 5, "s",
                        "Sänkningar sker direkt. Höjningar mer sällan för att inte slita på laddboxen."), ev_enabled=True),
         ],
@@ -171,7 +177,7 @@ SECTIONS = [
                   "Allt räknas ut och visas, men inga scener aktiveras och inga värden skrivs till invertern. Stäng av när du har kontrollerat att besluten ser rätt ut."),
             _num("interval_s", "Uppdateringsintervall", 10, 5, 120, 1, "s"),
             _num("min_mode_time_s", "Minsta tid mellan lägesbyten", 120, 0, 3600, 10, "s",
-                 "Skyddar mot fladder. Gäller inte effekttoppar och manuella lägen som alltid går direkt."),
+                 "Skyddar mot fladder. Gäller inte manuella lägen eller när elbilen börjar ladda – de går alltid direkt."),
             _num("reassert_min", "Återaktivera aktuell scen var", 15, 0, 1440, 1, "min",
                  "Om läget ändrats utanför systemet (t.ex. i appen) sätts det tillbaka. 0 = av."),
         ],
@@ -215,7 +221,13 @@ SECTIONS = [
         "description": "Scener (eller skript) som systemet aktiverar för respektive läge, och reglage för effekt.",
         "fields": [
             _entity("scene_charge", "Ladda från nät", SCENE_DOMAINS, required=True),
-            _entity("scene_self_consumption", "Självförbrukning", SCENE_DOMAINS, required=True),
+            _entity("scene_peak", "Självförbrukning med toppkapning", SCENE_DOMAINS,
+                    "Används för självförbrukning när 'Kapa effekttoppar med batteriet' är på. "
+                    "mkaiser: scene.self_consumption_mode_max_battery_discharge"),
+            _entity("ent_discharge_start", "Startgräns för urladdning", NUMBER_DOMAINS,
+                    "Sätts till vald effekt under Strategi → Effekttoppar. mkaiser: number.battery_discharging_start_power"),
+            _entity("scene_self_consumption", "Självförbrukning (utan toppkapning)", SCENE_DOMAINS,
+                    "Används när toppkapningen är avstängd, och som reserv om scenen ovan saknas."),
             _entity("scene_hold", "Håll batteri (ingen urladdning)", SCENE_DOMAINS,
                     "Valfri – saknas den används självförbrukning istället."),
             _entity("scene_discharge", "Tvingad urladdning", SCENE_DOMAINS, "Valfri."),
@@ -233,7 +245,10 @@ SECTIONS = [
         "description": "go-e Charger (go-eCharger APIv2 Connect) och bilen (t.ex. Polestar).",
         "fields": [
             _entity("ent_ev_power", "Laddboxens effekt", POWER_SENSOR, "go-e: 'Power total' (sensor.goe_…_nrg_11)."),
-            _entity("ent_ev_current", "Laddström", NUMBER_DOMAINS, "go-e: 'Requested current' (number.goe_…_amp)."),
+            _entity("ent_ev_status", "Bilens status", POWER_SENSOR,
+                    "go-e: 'Car state' (sensor.goe_…_car_value). Visar om bilen laddar."),
+            _entity("ent_ev_current", "Laddström", NUMBER_DOMAINS,
+                    "Behövs bara om tillägget ska styra laddströmmen. go-e: 'Requested current' (number.goe_…_amp)."),
             _entity("ent_ev_control", "Start/stopp av laddning", EV_CONTROL_DOMAINS,
                     "go-e: 'Force state' (select.goe_…_frc). Går även med en brytare (switch/input_boolean)."),
             _show_if_select(_option("ev_pause_option", "…värde för PAUSA", "ent_ev_control",
@@ -269,12 +284,15 @@ SUGGESTIONS = {
                          "input_number.set_sg_battery_forced_charge_discharge_power",
                          "number.battery_forced_charge_discharge_power"],
     "ent_discharge_power": ["input_number.set_sg_battery_max_discharge_power"],
+    "scene_peak": ["scene.self_consumption_mode_max_battery_discharge"],
+    "ent_discharge_start": ["number.battery_discharging_start_power"],
 }
 
 
 # Mönster för entiteter vars namn innehåller ett serienummer (go-e, Polestar).
 SUGGEST_PATTERNS = {
     "ent_ev_power": [r"^sensor\.goe_\w+_nrg_11$", r"^sensor\.goe_\w+_power\w*$"],
+    "ent_ev_status": [r"^sensor\.goe_\w+_car_value$"],
     "ent_ev_current": [r"^number\.goe_\w+_amp$"],
     "ent_ev_control": [r"^select\.goe_\w+_frc$"],
     "ent_ev_soc": [r"^sensor\.polestar_\w*battery_charge_level$", r"^sensor\.polestar_\w*_soc$"],

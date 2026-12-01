@@ -24,16 +24,24 @@ Det är byggt och testat med tanke på Sungrow och mkaiser-integrationen.
 ## Så fattas besluten (i prioritetsordning)
 
 1. **Manuellt läge.** Du väljer Ladda, Självförbrukning, Håll eller Urladda en viss tid direkt i översikten.
-2. **Effekttopp.** Om husets effekt (eller prognosen för timmen/kvarten) går över gränsen aktiveras
-   självförbrukning direkt, så länge batteriet är över *lägsta nivå*.
+2. **Elbilen laddar.** Bilen ska inte laddas från hembatteriet. Medan den laddar hålls batteriet direkt
+   (kan stängas av under *Strategi → Elbil*).
 3. **Prisplan:**
    - Sammanhängande perioder med pris över gränsen räknas som **dyra**. Då används batteriet.
    - Före varje dyr period väljs de **billigaste perioderna** för nätladdning. Det sker bara om
      `laddpris / verkningsgrad + minsta prisskillnad` är lägre än snittpriset under den dyra perioden.
    - Mellan perioderna **hålls batteriet** om energin behövs senare. Har batteriet mer än som behövs,
      eller laddas det billigare senare, används det direkt.
-   - Under **effektreserven** används batteriet bara för att kapa toppar.
+   - Under **effektreserven** hålls batteriet.
    - Vid **solöverskott** väljs alltid självförbrukning, så att solen laddar batteriet.
+
+## Effekttoppar
+
+Toppkapningen sköts av växelriktaren själv. När *Kapa effekttoppar med batteriet* är på körs
+självförbrukningsläget med scenen `scene.self_consumption_mode_max_battery_discharge`, och tillägget sätter
+`number.battery_discharging_start_power` till den effekt du väljer (0–1500 W). Batteriet tar då över först
+när huset drar mer än startgränsen. Värdet skrivs efter att scenen har aktiverats.
+Stänger du av funktionen används den vanliga självförbrukningsscenen och startgränsen lämnas orörd.
 
 Nätladdningen begränsas automatiskt: `laddeffekt ≤ effektgräns − husets förbrukning − marginal`.
 Laddningen kan alltså aldrig själv skapa en ny effekttopp. Om nätsensorn saknas blockeras nätladdning helt.
@@ -61,9 +69,16 @@ Kontrollera de exakta namnen och alternativen i *din* mkaiser-version (Utvecklar
 
 ## Elbil (go-e Charger)
 
-Slå på under **Strategi → Elbil** och välj entiteter under **Enheter → Elbil** (knappen *Hitta …* hittar go-e och Polestar):
+Laddboxen sköter själv när och hur bilen laddas. Välj entiteter under **Enheter → Elbil**
+(knappen *Hitta …* hittar go-e och Polestar):
 
-- **Laddboxens effekt**: `sensor.goe_<serienr>_nrg_11` (Power total)
+- **Laddboxens effekt**: `sensor.goe_<serienr>_nrg_11` (Power total). Visas i energiflödet.
+- **Bilens status**: `sensor.goe_<serienr>_car_value` (Car state). Bilen räknas som laddande när statusen är
+  *Charging* eller effekten är över 500 W. Då hålls hembatteriet (kräver scen för *Håll batteri*).
+
+Vill du också att tillägget ska begränsa laddströmmen efter effektgränsen slår du på
+*Styr laddströmmen efter effektgränsen* under **Strategi → Elbil** och väljer även:
+
 - **Laddström**: `number.goe_<serienr>_amp` (Requested current)
 - **Start/stopp av laddning**: `select.goe_<serienr>_frc` (Force state). Välj sedan värdet för
   *PAUSA* = `1` (Off) och *TILLÅT* = `0` (Neutral). Välj inte `2` (On), som tvingar laddning i listorna, som visar laddboxens egna alternativ.
@@ -73,7 +88,6 @@ Så fungerar det:
 - Laddströmmen sätts till `(effektgräns − husets förbrukning utan bil − marginal) / (230 V × faser)`,
   avrundat nedåt och begränsat till lägsta och högsta ström. Sänkningar sker direkt, höjningar högst var 30:e sekund.
 - Räcker utrymmet inte till 6 A pausas laddningen. Den startar igen när det finns minst 1 A extra marginal.
-- Medan bilen laddar hålls hembatteriet, så att det sparas till dyra timmar. Husets egna effekttoppar kapas ändå.
 - När systemet stängs av återställs laddströmmen till max och laddningen återupptas.
 
 ## Status i Home Assistant

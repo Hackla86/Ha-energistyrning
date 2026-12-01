@@ -3,11 +3,13 @@
 Flöde varje cykel:
   1. build_plan()  – klassar prisperioder (dyr/normal/billig) och väljer
                      de billigaste perioderna före varje dyr period för laddning.
-  2. PeakShaver    – håller reda på om en effekttopp pågår (med hysteres).
-  3. decide()      – väljer läge för just nu utifrån plan, live-värden,
-                     effekttopp och ev. manuellt läge.
+  2. decide()      – väljer läge för just nu utifrån plan, live-värden
+                     och ev. manuellt läge.
 
-Prioritet i decide(): manuellt läge > effekttopp > prisplan.
+Effekttoppar kapas av växelriktaren själv i självförbrukningsläget (startgräns för
+urladdning), så här finns ingen egen toppdetektering.
+
+Prioritet i decide(): manuellt läge > elbilsregeln > prisplan.
 """
 from __future__ import annotations
 
@@ -83,6 +85,7 @@ class Live:
     pv_w: float | None = None
     load_w: float | None = None      # hela husets förbrukning, inklusive elbilen
     ev_w: float | None = None        # elbilsladdarens effekt (ingår i load_w)
+    ev_status: str | None = None     # laddboxens bilstatus, t.ex. go-e car_value "Charging"
 
     @property
     def net_demand(self) -> float | None:
@@ -95,6 +98,8 @@ class Live:
 
     @property
     def ev_charging(self) -> bool:
+        if self.ev_status is not None and "charging" in self.ev_status.strip().lower().replace(" ", ""):
+            return True
         return self.ev_w is not None and self.ev_w > EV_CHARGING_W
 
     @property
@@ -274,34 +279,6 @@ def build_plan(slots: list[Slot], now: datetime, soc: float | None, target: floa
 
 # ---------------------------------------------------------------- effekttoppar
 
-class PeakShaver:
-    """Tillståndsmaskin: går in direkt när mätvärdet passerar gränsen, ut först efter hysteres + tid."""
-
-    def __init__(self):
-        self.active = False
-        self.below_since: datetime | None = None
-
-    def update(self, now: datetime, metric: float | None, limit: float,
-               hysteresis: float, hold_s: float) -> bool:
-        if limit <= 0 or metric is None:
-            self.active = False
-            self.below_since = None
-            return False
-        if metric > limit:
-            self.active = True
-            self.below_since = None
-        elif self.active:
-            if metric < limit - hysteresis:
-                if self.below_since is None:
-                    self.below_since = now
-                if (now - self.below_since).total_seconds() >= hold_s:
-                    self.active = False
-                    self.below_since = None
-            else:
-                self.below_since = None
-        return self.active
-
-
 class PeakTracker:
     """Mäter medeleffekt från nätet per mätperiod (kvart/timme) och sparar dagens högsta."""
 
@@ -398,7 +375,7 @@ def _fmt(p: float) -> str:
 
 
 def decide(now: datetime, plan: Plan, live: Live, s: dict, tz: tzinfo,
-           peak_active: bool, override: str | None = None,
+           override: str | None = None,
            available: set[str] | None = None) -> Decision | None:
     """Returnerar None om SOC saknas (då ändras ingenting)."""
     available = set(MODES) if available is None else available
@@ -440,13 +417,6 @@ def decide(now: datetime, plan: Plan, live: Live, s: dict, tz: tzinfo,
     if soc is None:
         return None
 
-    # 2. Effekttopp
-    if peak_active and soc > s["min_soc"]:
-        mode = fallback(s["peak_action"], available)
-        dw = int(min(float(s["max_discharge_w"]), max(0.0, net or 0.0))) if mode == DISCHARGE else None
-        return Decision(mode, f"Kapar effekttopp – huset drar {net or 0:.0f} W, gräns {limit:.0f} W",
-                        discharge_w=dw, urgent=True, peak=True)
-
     reserve = float(s["reserve_soc"])
 
     def idle(reason_prefix: str = "") -> Decision:
@@ -474,11 +444,12 @@ def decide(now: datetime, plan: Plan, live: Live, s: dict, tz: tzinfo,
             return Decision(SELF, prefix + "Batteriet räcker till nästa dyra period – använder överskottet")
         return Decision(HOLD, prefix + f"Sparar batteriet till dyr period kl {_hhmm(plan.slots[nb.start].start, tz)}")
 
-    # 3. Prisplan (+ elbilsregeln)
+    # 2. Prisplan (+ elbilsregeln: hembatteriet ska inte ladda bilen)
     d = _plan_decision(plan, live, s, tz, local, soc, reserve, idle, charge, available)
-    if (s["ev_enabled"] and s["ev_hold_battery"] and live.ev_charging and d.mode == SELF
+    if (s["ev_hold_battery"] and live.ev_charging and d.mode == SELF
             and not live.pv_surplus and HOLD in available):
-        return Decision(HOLD, f"Elbilen laddar ({live.ev_w / 1000:.1f} kW) – hembatteriet sparas".replace(".", ","))
+        kw = f" ({live.ev_w / 1000:.1f} kW)".replace(".", ",") if live.ev_w else ""
+        return Decision(HOLD, f"Elbilen laddar{kw} – hembatteriet används inte till bilen", urgent=True)
     return d
 
 

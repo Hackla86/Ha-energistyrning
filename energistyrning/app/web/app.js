@@ -138,7 +138,8 @@ function renderHero(s) {
   if (modeKey === "charge" && s.charge_w) chips.push(`<span class="chip"><span class="dot" style="--c:var(--m-charge)"></span>Laddeffekt ${fmtW(s.charge_w)}</span>`);
   chips.push(`<span class="chip"><span class="dot" style="--c:var(--battery)"></span>Laddmål ${nf(s.target_soc)} %</span>`);
   if (s.target_note) chips.push(`<span class="chip"><span class="dot" style="--c:var(--solar)"></span>${esc(s.target_note)}</span>`);
-  if (s.peak.active) chips.push(`<span class="chip"><span class="dot" style="--c:var(--danger)"></span>Effekttopp pågår</span>`);
+  if (s.peak.shave && modeKey === "self_consumption") chips.push(`<span class="chip"><span class="dot" style="--c:var(--accent)"></span>Batteriet tar över vid ${fmtW(s.peak.start_w)}</span>`);
+  if (s.peak.active) chips.push(`<span class="chip"><span class="dot" style="--c:var(--danger)"></span>Över effektgränsen</span>`);
   if (!s.enabled && s.desired) chips.push(`<span class="chip"><span class="dot" style="--c:${MODE[s.desired].color}"></span>Skulle välja: ${esc(MODE[s.desired].label.toLowerCase())}</span>`);
 
   const ov = s.override;
@@ -299,7 +300,8 @@ function renderFlow(live) {
     const ew = ev.power === null || ev.power === undefined ? null : ev.power;
     setFlow("car", ew, true);
     text("#pf-v-car", abs(ew));
-    text("#pf-l-car", "Elbil" + (ev.soc != null ? ` · ${nf(ev.soc)} %` : "") + (ev.paused ? " · pausad" : ""));
+    text("#pf-l-car", "Elbil" + (ev.soc != null ? ` · ${nf(ev.soc)} %` : "") +
+      (ev.paused ? " · pausad" : ev.charging ? " · laddar" : ""));
   }
 }
 
@@ -334,15 +336,17 @@ function renderPeak(s) {
   const pct = limit > 0 && metric !== null ? Math.min(100, (Math.max(0, metric) / limit) * 100) : 0;
   const color = pct >= 100 ? "var(--danger)" : pct > 80 ? "var(--warn)" : "var(--accent)";
   const what = (pk.window === 0 ? "Effekt nu" : pk.window === 15 ? "Prognos denna kvart" : "Prognos denna timme") +
-    (s.ev ? " (utan elbil – den styrs separat)" : "");
+    (s.ev && s.ev.enabled ? " (utan elbil – den styrs separat)" : "");
   const top = (pk.month_top || []).map((t) => `${t.day.slice(8)}/${Number(t.day.slice(5, 7))}: ${fmtW(t.w)}`).join(" · ");
-  let badge = `<span class="level normal">Av</span>`;
-  if (pk.enabled && limit > 0) badge = pk.active ? `<span class="level active">Kapar topp</span>` : `<span class="level ok">Under gräns</span>`;
+  let badge = `<span class="level normal">Ingen gräns</span>`;
+  if (pk.enabled && limit > 0) badge = pk.active ? `<span class="level active">Över gräns</span>` : `<span class="level ok">Under gräns</span>`;
+  const shave = pk.shave ? `Toppkapning: batteriet tar över vid ${fmtW(pk.start_w)}` : "Toppkapning av";
   $("#peakCard").innerHTML = `
     <div class="kpi-top"><div class="kpi-title">${svgIcon("peak")}Effekttariff</div>${badge}</div>
     <div class="kpi-value">${metric === null || metric === undefined ? "–" : fmtW(metric)}<small>/ ${limit > 0 ? fmtW(limit) : "ingen gräns"}</small></div>
     <div class="bar"><i style="width:${pct}%;background:${color}"></i></div>
     <div class="kpi-foot"><span>${what}</span><span>Husets behov ${fmtW(net)}</span></div>
+    <div class="kpi-foot"><span>${shave}</span></div>
     <div class="kpi-foot"><span>${top ? "Månadens toppar: " + top : "Inga toppar registrerade ännu denna månad"}</span></div>`;
 }
 
@@ -352,16 +356,15 @@ function renderEv(s) {
   card.hidden = !ev;
   if (!ev) return;
   const a = ev.set_a ?? ev.desired_a;
-  let badge = `<span class="level normal">Ansluten ej</span>`;
-  if (!ev.enabled) badge = `<span class="level normal">Ej styrd</span>`;
-  else if (ev.paused) badge = `<span class="level active">Pausad</span>`;
+  let badge = `<span class="level normal">–</span>`;
+  if (ev.paused) badge = `<span class="level active">Pausad</span>`;
   else if (ev.charging) badge = `<span class="level ok">Laddar</span>`;
   else if (ev.power !== null) badge = `<span class="level normal">Laddar inte</span>`;
   const pct = a ? Math.min(100, (a / ev.max_a) * 100) : 0;
   card.innerHTML = `
     <div class="kpi-top"><div class="kpi-title">${svgIcon("car")}Elbil</div>${badge}</div>
     <div class="kpi-value">${ev.power === null ? "–" : fmtW(ev.power)}<small>${a ? "· " + (ev.paused ? "paus" : a + " A") : ""}</small></div>
-    <div class="bar"><i style="width:${ev.paused ? 0 : pct}%;background:var(--car)"></i></div>
+    ${ev.enabled ? `<div class="bar"><i style="width:${ev.paused ? 0 : pct}%;background:var(--car)"></i></div>` : ""}
     <div class="kpi-foot"><span>${esc(ev.reason || "")}</span></div>
     <div class="kpi-foot"><span>${ev.soc != null ? "Bilens laddnivå " + nf(ev.soc) + " %" : ""}</span><span>Max ${ev.max_a} A</span></div>`;
 }

@@ -24,11 +24,13 @@ DEMO_SETTINGS = {
     "solar_source": "solcast",
     "scene_charge": "scene.batteri_ladda_fran_nat",
     "scene_self_consumption": "scene.batteri_sjalvforbrukning",
+    "scene_peak": "scene.self_consumption_mode_max_battery_discharge",
+    "ent_discharge_start": "number.battery_discharging_start_power",
     "scene_hold": "scene.batteri_vila",
     "scene_disabled": "scene.batteri_sjalvforbrukning",
     "ent_charge_power": "input_number.set_sg_forced_charge_discharge_power",
-    "ev_enabled": True,
     "ent_ev_power": "sensor.goe_123456_nrg_11",
+    "ent_ev_status": "sensor.goe_123456_car_value",
     "ent_ev_current": "number.goe_123456_amp",
     "ent_ev_soc": "sensor.polestar_2_battery_charge_level",
     "ent_ev_control": "select.goe_123456_frc",
@@ -58,6 +60,7 @@ class FakeHA:
     def __init__(self):
         self.scene = "scene.batteri_sjalvforbrukning"
         self.charge_power = 3000.0
+        self.start_power = 500.0
         self.soc = 46.0
         self.enable = "on"
         self.ev_amp = 16.0
@@ -99,7 +102,9 @@ class FakeHA:
         elif self.scene.endswith("vila"):
             batt = 0.0
         else:
-            batt = min(5000.0, load - pv) if self.soc > 10 else 0.0
+            need = load - pv
+            start = self.start_power if self.scene.endswith("max_battery_discharge") else 0.0
+            batt = min(5000.0, need) if self.soc > 10 and need > start else 0.0
         self.soc = min(100.0, max(5.0, self.soc - batt * dt / 3600 / 9600 * 100))
         grid = load - pv - batt
         self._ev = ev
@@ -138,13 +143,17 @@ class FakeHA:
             self._st("scene.batteri_ladda_fran_nat", "2025-11-30T22:00:00", name="Batteri – ladda från nät"),
             self._st("scene.batteri_sjalvforbrukning", "2025-11-30T22:00:00", name="Batteri – självförbrukning"),
             self._st("scene.batteri_vila", "2025-11-30T22:00:00", name="Batteri – vila"),
+            self._st("scene.self_consumption_mode_max_battery_discharge", "2025-11-30T22:00:00",
+                     name="Self-consumption mode max battery discharge"),
+            self._st("number.battery_discharging_start_power", self.start_power, "W",
+                     name="Battery discharging start power", min=0, max=1500, step=10),
             self._st("scene.batteri_urladda", "2025-11-30T22:00:00", name="Batteri – urladda"),
             self._st("input_number.set_sg_forced_charge_discharge_power", self.charge_power, "W",
                      name="Forced charge/discharge power", min=0, max=5000, step=10),
             self._st("input_boolean.energistyrning", self.enable, name="Energistyrning på/av"),
             self._st("sensor.goe_123456_nrg_11", round(self._ev), "W", name="go-e Power total"),
             self._st("number.goe_123456_amp", self.ev_amp, "A", name="go-e Requested current", min=6, max=16, step=1),
-            self._st("sensor.goe_123456_car_value", "Charging", name="go-e Car state"),
+            self._st("sensor.goe_123456_car_value", "Charging" if self._ev > 0 else "Complete", name="go-e Car state"),
             self._st("sensor.polestar_2_battery_charge_level", round(self.car_soc), "%", name="Polestar 2 Battery charge level"),
             self._st("select.goe_123456_frc", "1" if self.ev_paused else "0", name="go-e Force state",
                      options=["0", "1", "2"]),
@@ -165,6 +174,8 @@ class FakeHA:
             self.scene = eid
         elif service == "select_option" and eid.startswith("select.goe"):
             self.ev_paused = data["option"] == "1"
+        elif service == "set_value" and eid == "number.battery_discharging_start_power":
+            self.start_power = float(data["value"])
         elif service == "set_value" and eid.startswith("number.goe"):
             self.ev_amp = float(data["value"])
         elif service == "set_value":

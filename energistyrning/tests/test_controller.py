@@ -56,9 +56,10 @@ def test_enabled_activates_scene_once(tmp_path):
         await ctl.cycle()
         await ctl.cycle()
     run(go())
-    scenes = [c for c in ha.calls if c[0] == "scene" and "batteri" in c[2]["entity_id"]]
+    scenes = [c for c in ha.calls if c[0] == "scene"]
     assert len(scenes) == 1
-    expected = {st.CHARGE: "scene.batteri_ladda_fran_nat", st.SELF: "scene.batteri_sjalvforbrukning",
+    expected = {st.CHARGE: "scene.batteri_ladda_fran_nat",
+                st.SELF: "scene.self_consumption_mode_max_battery_discharge",
                 st.HOLD: "scene.batteri_vila"}[ctl.applied_mode]
     assert scenes[0][2]["entity_id"] == expected
 
@@ -71,9 +72,9 @@ def test_min_mode_time_blocks_flapping(tmp_path):
     d = st.Decision(st.SELF, "test")
     run(ctl._apply(d, datetime.now(timezone.utc), {}))
     assert ctl.applied_mode == st.HOLD and ctl.pending == st.SELF and ha.calls == []
-    # Brådskande (effekttopp) går direkt
-    run(ctl._apply(st.Decision(st.SELF, "topp", urgent=True, peak=True), datetime.now(timezone.utc), {}))
-    assert ctl.applied_mode == st.SELF and len(ha.calls) == 1
+    # Brådskande (t.ex. elbilen börjar ladda) går direkt
+    run(ctl._apply(st.Decision(st.SELF, "brådskande", urgent=True), datetime.now(timezone.utc), {}))
+    assert ctl.applied_mode == st.SELF and ha.calls[0][0] == "scene"
 
 
 def test_charge_power_written_before_scene(tmp_path):
@@ -151,7 +152,7 @@ def test_auto_without_any_prices_gives_clear_error(tmp_path):
 # ------------------------------------------------------------------ elbil
 
 def test_ev_current_follows_peak_limit(tmp_path):
-    ha, ctl = make(tmp_path, dry_run=False, peak_limit_day_w=11000, peak_limit_night_w=11000)
+    ha, ctl = make(tmp_path, dry_run=False, ev_enabled=True, peak_limit_day_w=11000, peak_limit_night_w=11000)
     ctl.enabled = True
     run(ctl.cycle())
     amps = [c for c in ha.calls if c[1] == "set_value" and c[2]["entity_id"].startswith("number.goe")]
@@ -160,7 +161,7 @@ def test_ev_current_follows_peak_limit(tmp_path):
 
 
 def test_ev_restored_when_disabled(tmp_path):
-    ha, ctl = make(tmp_path, dry_run=False)
+    ha, ctl = make(tmp_path, dry_run=False, ev_enabled=True)
     ctl.enabled = True
     ctl.ev_paused = True
     run(ctl.set_enabled(False))
@@ -169,7 +170,7 @@ def test_ev_restored_when_disabled(tmp_path):
 
 
 def test_ev_dry_run_never_touches_charger(tmp_path):
-    ha, ctl = make(tmp_path, dry_run=True)
+    ha, ctl = make(tmp_path, dry_run=True, ev_enabled=True)
     ctl.enabled = True
     run(ctl.cycle())
     assert not [c for c in ha.calls if "goe" in str(c) or "bil_" in str(c)]
@@ -196,4 +197,41 @@ def test_car_shown_without_control(tmp_path):
     ha, ctl = make(tmp_path, ev_enabled=False)
     run(ctl.cycle())
     assert ctl.status["ev"]["enabled"] is False and ctl.status["ev"]["power"] is not None
+    assert not [c for c in ha.calls if "goe" in str(c)]
+
+
+# ------------------------------------------------------------------ toppkapning i växelriktaren
+
+def test_peak_shave_uses_scene_and_sets_start_power_after_scene(tmp_path):
+    ha, ctl = make(tmp_path, dry_run=False, discharge_start_w=800)
+    ctl.enabled = True
+    run(ctl._apply(st.Decision(st.SELF, "test"), datetime.now(timezone.utc), {}))
+    assert ha.calls[0] == ("scene", "turn_on", {"entity_id": "scene.self_consumption_mode_max_battery_discharge"})
+    assert ha.calls[1] == ("number", "set_value", {"entity_id": "number.battery_discharging_start_power", "value": 800.0})
+    # Samma läge igen – inget skrivs
+    run(ctl._apply(st.Decision(st.SELF, "test"), datetime.now(timezone.utc), {}))
+    assert len(ha.calls) == 2
+
+
+def test_peak_shave_disabled_leaves_start_power_alone(tmp_path):
+    ha, ctl = make(tmp_path, dry_run=False, peak_shave_enabled=False)
+    ctl.enabled = True
+    run(ctl._apply(st.Decision(st.SELF, "test"), datetime.now(timezone.utc), {}))
+    assert ha.calls == [("scene", "turn_on", {"entity_id": "scene.batteri_sjalvforbrukning"})]
+
+
+def test_start_power_not_written_in_other_modes(tmp_path):
+    ha, ctl = make(tmp_path, dry_run=False)
+    ctl.enabled = True
+    run(ctl._apply(st.Decision(st.HOLD, "test"), datetime.now(timezone.utc), {}))
+    assert not [c for c in ha.calls if "discharging_start" in str(c)]
+
+
+def test_car_charging_holds_battery_without_controlling_charger(tmp_path):
+    ha, ctl = make(tmp_path, dry_run=False, ev_enabled=False, ev_hold_battery=True)
+    ctl.enabled = True
+    ha.car_soc = 40.0
+    run(ctl.cycle())
+    assert ctl.status["ev"]["charging"] and ctl.status["ev"]["status"] == "Charging"
+    assert ctl.decision.mode == st.HOLD and "Elbilen" in ctl.decision.reason
     assert not [c for c in ha.calls if "goe" in str(c)]

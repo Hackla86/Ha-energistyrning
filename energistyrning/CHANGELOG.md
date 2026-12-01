@@ -1,5 +1,16 @@
 # Ändringslogg
 
+## 1.3.0
+- **Effekttoppar kapas nu av växelriktaren.** Självförbrukning körs med en egen scen (mkaiser:
+  `scene.self_consumption_mode_max_battery_discharge`), och startgränsen för urladdning
+  (`number.battery_discharging_start_power`, 0–1500 W) ställs in i GUI:t. Funktionen kan stängas av, och då lämnas startgränsen orörd.
+- Tilläggets egen toppdetektering (hysteres, minsta tid, åtgärd vid topp) är borttagen. Effektgränsen dag/natt
+  finns kvar och begränsar nätladdning (och elbilen, om den styrs).
+- **Elbil:** "Använd inte hembatteriet till elbilen" fungerar nu även när laddboxen sköter laddningen själv.
+  Laddning känns igen på bilens status (go-e `car_value`) eller effekten. Batteriet hålls direkt när bilen börjar ladda.
+- Styrning av laddströmmen är nu ett separat val, som är avstängt från början.
+- Energiflödet visar "laddar" vid elbilen.
+
 ## 1.2.2
 - go-e "Force state" använder koderna 0/1/2 i go-eCharger APIv2 Connect: listan visar nu 0 = Neutral, 1 = Off, 2 = On och "Hitta"-knappen väljer 1 (paus) och 0 (tillåt).
 

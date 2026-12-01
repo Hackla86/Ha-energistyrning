@@ -88,7 +88,7 @@ def test_hold_before_expensive():
 def test_no_price_data():
     plan = st.build_plan([], at(1), soc=50, target=100, s=S(), tz=TZ)
     assert plan.cur is None
-    d = st.decide(at(1), plan, st.Live(soc=50, grid_w=500, battery_w=0), S(peak_enabled=False), TZ, False)
+    d = st.decide(at(1), plan, st.Live(soc=50, grid_w=500, battery_w=0), S(peak_enabled=False), TZ)
     assert d.mode == st.SELF
 
 
@@ -101,7 +101,7 @@ def live(soc=50, grid=1000, batt=0, pv=0, load=None):
 def test_decide_charge_in_cheap_slot():
     s = S(peak_enabled=False, charge_power_night_w=4000)
     plan = st.build_plan(day_slots(WINTER), at(2, 10), soc=20, target=100, s=s, tz=TZ)
-    d = st.decide(at(2, 10), plan, live(soc=20, grid=800), s, TZ, False)
+    d = st.decide(at(2, 10), plan, live(soc=20, grid=800), s, TZ)
     assert d.mode == st.CHARGE and d.charge_w == 4000
 
 
@@ -110,24 +110,24 @@ def test_charge_power_limited_by_peak():
     plan = st.build_plan(day_slots(WINTER), at(2, 10), soc=20, target=100, s=s, tz=TZ)
     assert plan.current.action == st.CHARGE
     # Huset drar 2500 W (net): 6000-2500-300 = 3200 W
-    d = st.decide(at(2, 10), plan, live(soc=20, grid=2500, batt=0), s, TZ, False)
+    d = st.decide(at(2, 10), plan, live(soc=20, grid=2500, batt=0), s, TZ)
     assert d.mode == st.CHARGE and d.charge_w == 3200
     # Medan batteriet laddar 3200 W visar nätet 5700 – net är fortfarande 2500
-    d = st.decide(at(2, 10), plan, live(soc=20, grid=5700, batt=-3200), s, TZ, False)
+    d = st.decide(at(2, 10), plan, live(soc=20, grid=5700, batt=-3200), s, TZ)
     assert d.charge_w == 3200
 
 
 def test_charge_paused_when_house_near_limit():
     s = S(peak_enabled=True, peak_limit_night_w=6000, est_load_w=500)
     plan = st.build_plan(day_slots(WINTER), at(2, 10), soc=20, target=100, s=s, tz=TZ)
-    d = st.decide(at(2, 10), plan, live(soc=20, grid=5500), s, TZ, False)
+    d = st.decide(at(2, 10), plan, live(soc=20, grid=5500), s, TZ)
     assert d.mode == st.HOLD and d.urgent
 
 
 def test_charge_blocked_without_grid_sensor():
     s = S(peak_enabled=True, peak_limit_night_w=8000, est_load_w=500)
     plan = st.build_plan(day_slots(WINTER), at(2, 10), soc=20, target=100, s=s, tz=TZ)
-    d = st.decide(at(2, 10), plan, st.Live(soc=20), s, TZ, False)
+    d = st.decide(at(2, 10), plan, st.Live(soc=20), s, TZ)
     assert d.mode != st.CHARGE
 
 
@@ -135,40 +135,21 @@ def test_stop_charging_at_target():
     s = S(peak_enabled=False)
     plan = st.build_plan(day_slots(WINTER), at(2, 10), soc=20, target=100, s=s, tz=TZ)
     plan.target_soc = 80
-    d = st.decide(at(2, 10), plan, live(soc=80), s, TZ, False)
+    d = st.decide(at(2, 10), plan, live(soc=80), s, TZ)
     assert d.mode != st.CHARGE
 
 
 def test_expensive_uses_battery_but_respects_reserve():
     s = S(peak_enabled=False, reserve_soc=25)
     plan = st.build_plan(day_slots(WINTER), at(18, 5), soc=60, target=100, s=s, tz=TZ)
-    assert st.decide(at(18, 5), plan, live(soc=60), s, TZ, False).mode == st.SELF
-    assert st.decide(at(18, 5), plan, live(soc=25), s, TZ, False).mode == st.HOLD
-
-
-def test_peak_overrides_hold_and_charge():
-    s = S(peak_enabled=True, peak_limit_night_w=6000, peak_limit_day_w=5000, min_soc=10)
-    plan = st.build_plan(day_slots(WINTER), at(11), soc=80, target=100, s=s, tz=TZ)
-    d = st.decide(at(11), plan, live(soc=80, grid=7000), s, TZ, peak_active=True)
-    assert d.mode == st.SELF and d.peak and d.urgent
-    # Under lägsta nivå – ingen kapning
-    d = st.decide(at(11), plan, live(soc=10, grid=7000), s, TZ, peak_active=True)
-    assert not d.peak
-
-
-def test_peak_discharge_power_covers_house():
-    s = S(peak_enabled=True, peak_action="discharge", max_discharge_w=5000)
-    plan = st.build_plan(day_slots(WINTER), at(11), soc=80, target=100, s=s, tz=TZ)
-    d = st.decide(at(11), plan, live(soc=80, grid=6500), s, TZ, True)
-    assert d.mode == st.DISCHARGE and d.discharge_w == 5000
-    d = st.decide(at(11), plan, live(soc=80, grid=3500), s, TZ, True)
-    assert d.discharge_w == 3500
+    assert st.decide(at(18, 5), plan, live(soc=60), s, TZ).mode == st.SELF
+    assert st.decide(at(18, 5), plan, live(soc=25), s, TZ).mode == st.HOLD
 
 
 def test_override_wins():
     s = S(peak_enabled=False)
     plan = st.build_plan(day_slots(WINTER), at(18), soc=60, target=100, s=s, tz=TZ)
-    d = st.decide(at(18), plan, live(soc=60), s, TZ, False, override=st.HOLD)
+    d = st.decide(at(18), plan, live(soc=60), s, TZ, override=st.HOLD)
     assert d.mode == st.HOLD and d.urgent
 
 
@@ -176,9 +157,9 @@ def test_fallback_when_scene_missing():
     s = S(peak_enabled=False, hold_for_expensive=True)
     avail = {st.SELF, st.CHARGE}
     plan = st.build_plan(day_slots(WINTER), at(11), soc=100, target=100, s=s, tz=TZ)
-    d = st.decide(at(11), plan, live(soc=100), s, TZ, False, available=avail)
+    d = st.decide(at(11), plan, live(soc=100), s, TZ, available=avail)
     assert d.mode == st.SELF
-    d = st.decide(at(11), plan, live(soc=10), s, TZ, False, available={st.SELF})
+    d = st.decide(at(11), plan, live(soc=10), s, TZ, available={st.SELF})
     assert d.mode == st.SELF
 
 
@@ -186,16 +167,16 @@ def test_idle_uses_surplus_energy():
     # 10 kWh batteri på 100 %, nästa dyra period 17-20 (3 h * 1.5 kW = 4.5 kWh) – överskott finns
     s = S(peak_enabled=False, battery_capacity_kwh=10, reserve_soc=25, est_load_w=1500)
     plan = st.build_plan(day_slots(WINTER), at(11), soc=100, target=100, s=s, tz=TZ)
-    assert st.decide(at(11), plan, live(soc=100), s, TZ, False).mode == st.SELF
+    assert st.decide(at(11), plan, live(soc=100), s, TZ).mode == st.SELF
     # 60 %: användbart 3.5 kWh < behov 4.5 – håll
-    assert st.decide(at(11), plan, live(soc=60), s, TZ, False).mode == st.HOLD
+    assert st.decide(at(11), plan, live(soc=60), s, TZ).mode == st.HOLD
 
 
 def test_pv_surplus_never_holds():
     s = S(peak_enabled=False, grid_charge_enabled=False)
     plan = st.build_plan(day_slots(WINTER), at(11), soc=60, target=100, s=s, tz=TZ)
-    assert st.decide(at(11), plan, live(soc=60), s, TZ, False).mode == st.HOLD
-    d = st.decide(at(11), plan, live(soc=60, pv=3000, load=800), s, TZ, False)
+    assert st.decide(at(11), plan, live(soc=60), s, TZ).mode == st.HOLD
+    d = st.decide(at(11), plan, live(soc=60, pv=3000, load=800), s, TZ)
     assert d.mode == st.SELF
 
 
@@ -203,13 +184,13 @@ def test_large_pv_surplus_replaces_grid_charge():
     s = S(peak_enabled=False, charge_power_day_w=2000)
     plan = st.build_plan(day_slots(WINTER), at(11), soc=40, target=100, s=s, tz=TZ)
     assert plan.current.action == st.CHARGE
-    assert st.decide(at(11), plan, live(soc=40, pv=3500, load=800), s, TZ, False).mode == st.SELF
-    assert st.decide(at(11), plan, live(soc=40, pv=1500, load=800), s, TZ, False).mode == st.CHARGE
+    assert st.decide(at(11), plan, live(soc=40, pv=3500, load=800), s, TZ).mode == st.SELF
+    assert st.decide(at(11), plan, live(soc=40, pv=1500, load=800), s, TZ).mode == st.CHARGE
 
 
 def test_soc_missing_returns_none():
     plan = st.build_plan(day_slots(WINTER), at(11), soc=None, target=100, s=S(), tz=TZ)
-    assert st.decide(at(11), plan, st.Live(), S(), TZ, False) is None
+    assert st.decide(at(11), plan, st.Live(), S(), TZ) is None
 
 
 def test_solar_target():
@@ -231,18 +212,6 @@ def test_day_night_window():
 
 
 # ------------------------------------------------------------------ effekttoppar
-
-def test_peak_shaver_hysteresis():
-    p = st.PeakShaver()
-    t = at(12)
-    assert not p.update(t, 4000, 5000, 500, 60)
-    assert p.update(t, 5200, 5000, 500, 60)
-    assert p.update(t + timedelta(seconds=10), 4700, 5000, 500, 60)   # inom hysteres
-    assert p.update(t + timedelta(seconds=20), 4000, 5000, 500, 60)   # under, men för kort tid
-    assert p.update(t + timedelta(seconds=60), 4000, 5000, 500, 60)
-    assert not p.update(t + timedelta(seconds=81), 4000, 5000, 500, 60)
-    assert not p.update(t, 9000, 0, 500, 60)  # gräns 0 = av
-
 
 def test_peak_tracker_hour_average():
     tr = st.PeakTracker()
@@ -318,7 +287,7 @@ def test_plan_uses_battery_when_cheaper_charge_follows():
     plan = st.build_plan(two_days, at(21), soc=60, target=100, s=s, tz=TZ)
     assert plan.slots[21].action == st.SELF
     assert any(x.action == st.CHARGE for x in plan.slots[24:31])
-    d = st.decide(at(21), plan, live(soc=60), s, TZ, False)
+    d = st.decide(at(21), plan, live(soc=60), s, TZ)
     assert d.mode == st.SELF and "billigare" in d.reason
 
 
@@ -398,9 +367,9 @@ def test_battery_held_while_car_charges():
     s = EV(peak_enabled=False)
     plan = st.build_plan(day_slots(WINTER), at(18, 5), soc=80, target=100, s=s, tz=TZ)
     d = st.decide(at(18, 5), plan, st.Live(soc=80, grid_w=12000, battery_w=0, load_w=12000, pv_w=0, ev_w=11000),
-                  s, TZ, False)
+                  s, TZ)
     assert d.mode == st.HOLD and "Elbilen" in d.reason
-    d = st.decide(at(18, 5), plan, st.Live(soc=80, load_w=1500, pv_w=0, ev_w=0), s, TZ, False)
+    d = st.decide(at(18, 5), plan, st.Live(soc=80, load_w=1500, pv_w=0, ev_w=0), s, TZ)
     assert d.mode == st.SELF
 
 
@@ -408,13 +377,29 @@ def test_battery_priority_ignores_car_for_battery_charging():
     s = EV(peak_enabled=True, peak_limit_night_w=11000, ev_priority="battery", charge_power_night_w=5000)
     plan = st.build_plan(day_slots(WINTER), at(2, 10), soc=20, target=100, s=s, tz=TZ)
     live_ = st.Live(soc=20, load_w=12000, pv_w=0, ev_w=11000)  # hus 1000 W
-    d = st.decide(at(2, 10), plan, live_, s, TZ, False)
+    d = st.decide(at(2, 10), plan, live_, s, TZ)
     assert d.mode == st.CHARGE and d.charge_w == 5000
     s["ev_priority"] = "car"
-    assert st.decide(at(2, 10), plan, live_, s, TZ, False).mode == st.HOLD  # bilen tar utrymmet
+    assert st.decide(at(2, 10), plan, live_, s, TZ).mode == st.HOLD  # bilen tar utrymmet
 
 
 def test_guess_goe_frc_options():
     from app.settings import guess_ev_options
     assert guess_ev_options("select.goe_012345_frc", ["0", "1", "2"]) == {"ev_pause_option": "1", "ev_resume_option": "0"}
     assert guess_ev_options("select.x", ["Neutral", "Off", "On"]) == {"ev_pause_option": "Off", "ev_resume_option": "Neutral"}
+
+
+def test_ev_status_detects_charging_without_power():
+    assert st.Live(ev_status="Charging").ev_charging
+    assert not st.Live(ev_status="Complete", ev_w=0).ev_charging
+    assert st.Live(ev_status="Idle", ev_w=3000).ev_charging  # effekten räcker som bevis
+
+
+def test_ev_hold_works_when_charger_not_controlled():
+    s = S(ev_enabled=False, ev_hold_battery=True, peak_enabled=False)
+    plan = st.build_plan(day_slots(WINTER), at(18, 5), soc=80, target=100, s=s, tz=TZ)
+    d = st.decide(at(18, 5), plan, st.Live(soc=80, load_w=12000, pv_w=0, ev_w=11000, ev_status="Charging"), s, TZ)
+    assert d.mode == st.HOLD and d.urgent
+    s["ev_hold_battery"] = False
+    d = st.decide(at(18, 5), plan, st.Live(soc=80, load_w=12000, pv_w=0, ev_w=11000, ev_status="Charging"), s, TZ)
+    assert d.mode == st.SELF
